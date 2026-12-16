@@ -74,3 +74,69 @@ export async function generateWordDoc(params: {
       );
     }
   }
+
+  const doc = new Document({
+    creator: 'Jerry Agentic Studio',
+    title: params.title,
+    sections: [{ children }],
+  });
+
+  const buffer = await Packer.toBuffer(doc);
+  fs.writeFileSync(filePath, buffer);
+
+  return {
+    id,
+    title: params.title,
+    kind: 'docx',
+    fileName,
+    sizeBytes: buffer.length,
+    createdAt: new Date().toISOString(),
+    previewSummary: `${params.sections.length} section(s) • Google Docs / Word (.docx)`,
+  };
+}
+
+export async function generateExcelSheet(params: {
+  title: string;
+  sheetName?: string;
+  headers: string[];
+  rows: Array<Array<string | number | boolean>>;
+}): Promise<GeneratedArtifact> {
+  ensureDirs();
+  const id = `art-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const fileName = `${slugify(params.title)}-${id.slice(-4)}.xlsx`;
+  const filePath = path.join(getOutputsDir(), fileName);
+
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'Jerry Agentic Studio';
+  workbook.created = new Date();
+
+  const sheet = workbook.addWorksheet((params.sheetName || 'Sheet1').slice(0, 31));
+  const headerRow = sheet.addRow(params.headers);
+  headerRow.font = { bold: true, color: { argb: 'FF24211D' } };
+  headerRow.fill = {
+    type: 'pattern',
+    pattern: 'solid',
+    fgColor: { argb: 'FFF5E6D8' },
+  };
+
+  for (const row of params.rows) {
+    sheet.addRow(row);
+  }
+
+  sheet.columns.forEach((col) => {
+    col.width = 22;
+  });
+
+  await workbook.xlsx.writeFile(filePath);
+  const stat = fs.statSync(filePath);
+
+  return {
+    id,
+    title: params.title,
+    kind: 'xlsx',
+    fileName,
+    sizeBytes: stat.size,
+    createdAt: new Date().toISOString(),
+    previewSummary: `${params.headers.length} columns × ${params.rows.length} rows • Google Sheets / Excel (.xlsx)`,
+  };
+}

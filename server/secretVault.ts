@@ -53,3 +53,43 @@ function decryptAesGcm(payload: string, key: Buffer): string {
   return Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8');
 }
 
+export function encryptSecretPayload(
+  plaintext: string,
+  dataDir: string,
+): { mode: string; payload: string } {
+  if (registeredCipher) {
+    return {
+      mode: registeredCipher.mode,
+      payload: registeredCipher.encrypt(plaintext),
+    };
+  }
+  const key = deriveLocalFallbackKey(dataDir);
+  return {
+    mode: `aes-gcm:${os.hostname()}`,
+    payload: encryptAesGcm(plaintext, key),
+  };
+}
+
+export function decryptSecretPayload(
+  mode: string,
+  payload: string,
+  dataDir: string,
+): string {
+  try {
+    if (!payload) return '';
+    if (registeredCipher && mode === registeredCipher.mode) {
+      return registeredCipher.decrypt(payload);
+    }
+    if (mode.startsWith('aes-gcm')) {
+      const key = deriveLocalFallbackKey(dataDir);
+      return decryptAesGcm(payload, key);
+    }
+    // Cross-mode fallback attempt if cipher registered
+    if (registeredCipher) {
+      return registeredCipher.decrypt(payload);
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}

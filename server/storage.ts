@@ -588,3 +588,203 @@ function createInitialDb(): JerryDatabase {
     },
   ];
 
+  const tokenStats: TokenSavingsBreakdown = {
+    totalPromptTokens: 0,
+    totalCompletionTokens: 0,
+    totalTokensSaved: 0,
+    savedByCache: 0,
+    savedByToolPruning: 0,
+    savedByModelRouting: 0,
+    savedByCompaction: 0,
+    cacheHits: 0,
+    deterministicRuns: 0,
+    estimatedUsdSaved: 0,
+  };
+
+  const tokenSettings: TokenSaverSettings = {
+    enabled: true,
+    semanticCache: true,
+    lazyToolPruning: true,
+    smartTierRouting: true,
+    historyCompaction: true,
+    deterministicSkillsFirst: true,
+    memoryRecall: true,
+    maxHistoryTurns: 4,
+  };
+
+  const firstChat = createChatSession('Studio Session');
+
+  const googleClientId =
+    (process.env.GOOGLE_OAUTH_CLIENT_ID || process.env.CLIENT_ID || '').trim() ||
+    undefined;
+  const googleClientSecret =
+    (
+      process.env.GOOGLE_OAUTH_CLIENT_SECRET ||
+      process.env.CLIENT_SECRET ||
+      ''
+    ).trim() || undefined;
+
+  return {
+    providers,
+    secrets,
+    mcpOAuth: {},
+    googleOAuthClientId: googleClientId,
+    googleOAuthClientSecret: googleClientSecret,
+    connectors,
+    tasks,
+    agents,
+    artifacts: [],
+    memories: [],
+    rollingSummary: '',
+    chats: [firstChat],
+    activeChatId: firstChat.id,
+    tokenStats,
+    tokenSettings,
+    messages: firstChat.messages,
+    promptCache: {},
+  };
+}
+
+const PROFILE_COLORS = ['#F6C6B8', '#CBE7D3', '#D6CCF7', '#FBE3B5', '#CBE0F5'];
+const cachedProfileDbs = new Map<string, JerryDatabase>();
+const unlockedProfileIds = new Set<string>();
+
+let sqliteConn: DatabaseSync | null = null;
+let sqliteConnDir = '';
+
+function getSqliteDbPath(): string {
+  return path.join(getDataDir(), 'jerry.db');
+}
+
+function getSqlite(): DatabaseSync {
+  const dir = getDataDir();
+  if (sqliteConn && sqliteConnDir === dir) {
+    return sqliteConn;
+  }
+  if (sqliteConn) {
+    try {
+      sqliteConn.close();
+    } catch {
+      // ignore close error
+    }
+    sqliteConn = null;
+  }
+  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(getOutputsDir(), { recursive: true });
+
+  const conn = new DatabaseSync(getSqliteDbPath());
+  conn.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+
+    CREATE TABLE IF NOT EXISTS app_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS profiles (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      avatar_color TEXT NOT NULL,
+      password_hash TEXT,
+      salt TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS profile_state (
+      profile_id TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
+      providers_json TEXT NOT NULL,
+      connectors_json TEXT NOT NULL,
+      tasks_json TEXT NOT NULL,
+      agents_json TEXT NOT NULL,
+      artifacts_json TEXT NOT NULL,
+      token_stats_json TEXT NOT NULL,
+      token_settings_json TEXT NOT NULL,
+      prompt_cache_json TEXT NOT NULL,
+      active_chat_id TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS chats (
+      profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+      id TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      rolling_summary TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT,
+      PRIMARY KEY (profile_id, id)
+    );
+
+    CREATE TABLE IF NOT EXISTS chat_messages (
+      profile_id TEXT NOT NULL,
+      chat_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      role TEXT NOT NULL,
+      content TEXT NOT NULL,
+      agent_id TEXT,
+      tool_calls_json TEXT,
+      artifacts_json TEXT,
+      scheduled_task_json TEXT,
+      metrics_json TEXT,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (profile_id, chat_id, id),
+      FOREIGN KEY (profile_id, chat_id) REFERENCES chats(profile_id, id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS memories (
+      profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+      id TEXT NOT NULL,
+      key TEXT NOT NULL,
+      value TEXT NOT NULL,
+      category TEXT NOT NULL,
+      source TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT,
+      PRIMARY KEY (profile_id, id)
+    );
+
+    CREATE TABLE IF NOT EXISTS encrypted_secrets (
+      profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+      secret_key TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (profile_id, secret_key)
+    );
+  `);
+
+  sqliteConn = conn;
+  sqliteConnDir = dir;
+  migrateLegacyJsonToSqlite(conn);
+  return conn;
+}
+
+function hashPassword(password: string, salt: string): string {
+  return crypto.scryptSync(password, salt, 32).toString('hex');
+}
+
+function toProfileSummary(p: LocalProfileRecord): LocalProfileSummary {
+  return {
+    id: p.id,
+    name: p.name,
+    avatarColor: p.avatarColor,
+    hasPassword: Boolean(p.passwordHash),
+    createdAt: p.createdAt,
+  };
+}
+
+export function ensureDirs(): void {
+  fs.mkdirSync(getDataDir(), { recursive: true });
+  fs.mkdirSync(getOutputsDir(), { recursive: true });
+}
+
+function normalizeLoadedDb(parsed: JerryDatabase): JerryDatabase {
+  const fresh = createInitialDb();
+  parsed.mcpOAuth = parsed.mcpOAuth || {};
+  parsed.mcpSecrets = parsed.mcpSecrets || {};
+  parsed.secrets = parsed.secrets || {};
+  parsed.memories = parsed.memories || [];
+  parsed.rollingSummary = parsed.rollingSummary || '';
+  if (parsed.tokenSettings && parsed.tokenSettings.memoryRecall === undefined) {

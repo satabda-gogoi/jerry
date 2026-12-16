@@ -173,3 +173,62 @@ export interface ChatTurnMetric {
   modelUsed: string;
   cacheHit: boolean;
   toolsInjected: number;
+  toolsSkipped: number;
+  latencyMs: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt: string;
+  agentId?: string;
+  artifacts?: GeneratedArtifact[];
+  scheduledTask?: ScheduledTask;
+  toolCalls?: Array<{ tool: string; summary: string }>;
+  metrics?: ChatTurnMetric;
+}
+
+export interface ChatSession {
+  id: string;
+  title: string;
+  messages: ChatMessage[];
+  rollingSummary: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChatSessionSummary {
+  id: string;
+  title: string;
+  messageCount: number;
+  updatedAt: string;
+}
+
+export interface LocalProfileSummary {
+  id: string;
+  name: string;
+  avatarColor: string;
+  hasPassword: boolean;
+  createdAt: string;
+}
+
+export interface JerryBootstrapState {
+  locked: boolean;
+  profiles: LocalProfileSummary[];
+  activeProfile: LocalProfileSummary;
+  providers: LlmProviderConfig[];
+  connectors: McpAppConnector[];
+  tasks: ScheduledTask[];
+  agents: CustomAgent[];
+  artifacts: GeneratedArtifact[];
+  tokenStats: TokenSavingsBreakdown;
+  tokenSettings: TokenSaverSettings;
+  memories: MemoryItem[];
+  rollingSummary: string;
+  chats: ChatSessionSummary[];
+  activeChatId: string;
+  messages: ChatMessage[];
+  googleOAuthConfigured: boolean;
+  oauthCallbackUrl: string;
+}

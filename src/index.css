@@ -20,6 +20,39 @@
     background-color: #faf7f2;
     color: #24211d;
     transition: background-color 150ms ease, color 150ms ease;
-  }
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.font-display {
+  font-family: var(--font-serif);
+}
+
+.font-code {
+  font-family: var(--font-mono);
+}
+
+/* Subtle Muse-like dotted paper texture */
+.muse-paper-bg {
+  background-color: #faf7f2;
+  background-image: radial-gradient(#dfd6c7 0.9px, transparent 0.9px);
+  background-size: 20px 20px;
+}
+
+/* Cute soft shadow */
+.muse-card {
+  background: #ffffff;
+  border: 1px solid #e7dfd3;
+  box-shadow: 0 2px 10px rgba(36, 33, 29, 0.035);
+}
+
+.muse-card-warm {
+  background: #f5efe6;
+  border: 1px solid #e7dfd3;
+}

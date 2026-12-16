@@ -93,3 +93,83 @@ export interface ScheduledTask {
   intervalMinutes?: number;
   runAt?: string;
   promptOrPayload: string;
+  targetAppId?: string;
+  recipientOrChannel?: string;
+  enabled: boolean;
+  status: 'scheduled' | 'running' | 'completed' | 'paused' | 'error';
+  lastRunAt?: string;
+  lastResult?: string;
+  lastArtifactId?: string;
+  runCount: number;
+  createdAt: string;
+}
+
+export interface CustomAgent {
+  id: string;
+  name: string;
+  tagline: string;
+  emoji: string;
+  kind: 'builtin' | 'command' | 'code';
+  preferredTier: 'auto' | 'lite' | 'balanced' | 'pro' | 'local';
+  systemPrompt: string;
+  codeHandler?: string;
+  allowedTools: string[];
+  createdAt: string;
+  runsCount: number;
+}
+
+export interface GeneratedArtifact {
+  id: string;
+  title: string;
+  kind: 'docx' | 'xlsx' | 'md';
+  fileName: string;
+  sizeBytes: number;
+  createdAt: string;
+  previewSummary: string;
+}
+
+export interface TokenSavingsBreakdown {
+  totalPromptTokens: number;
+  totalCompletionTokens: number;
+  totalTokensSaved: number;
+  savedByCache: number;
+  savedByToolPruning: number;
+  savedByModelRouting: number;
+  savedByCompaction: number;
+  cacheHits: number;
+  deterministicRuns: number;
+  estimatedUsdSaved: number;
+}
+
+export type MemoryCategory = 'contact' | 'preference' | 'project' | 'fact';
+
+export interface MemoryItem {
+  id: string;
+  key: string;
+  value: string;
+  category: MemoryCategory;
+  source: 'user' | 'auto' | 'ai';
+  createdAt: string;
+  lastUsedAt?: string;
+}
+
+export interface TokenSaverSettings {
+  enabled: boolean;
+  semanticCache: boolean;
+  lazyToolPruning: boolean;
+  smartTierRouting: boolean;
+  historyCompaction: boolean;
+  deterministicSkillsFirst: boolean;
+  memoryRecall: boolean;
+  maxHistoryTurns: number;
+}
+
+export interface ChatTurnMetric {
+  promptTokens: number;
+  completionTokens: number;
+  tokensSaved: number;
+  savingsReasons: string[];
+  providerName: string;
+  modelUsed: string;
+  cacheHit: boolean;
+  toolsInjected: number;

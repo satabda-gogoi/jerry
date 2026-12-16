@@ -358,3 +358,233 @@ function createInitialDb(): JerryDatabase {
         },
       ],
     },
+  ];
+
+  const connectors: McpAppConnector[] = [
+    {
+      id: 'mcp-gmail',
+      name: 'Gmail',
+      category: 'email',
+      description: 'Schedule emails, draft replies, and summarize threads via Google Gmail MCP.',
+      icon: 'Mail',
+      accentColor: '#F6C6B8',
+      transport: 'streamable-http',
+      mcpUrl: 'https://gmailmcp.googleapis.com/mcp/v1',
+      requiresApiKey: false,
+      connected: false,
+      connectionModeLabel: 'Google OAuth Required • Click Connect',
+      tools: [
+        {
+          name: 'schedule_email',
+          description: 'Schedule or draft an email via Gmail MCP.',
+        },
+        {
+          name: 'summarize_inbox_digest',
+          description: 'Create a compact bullet digest of queued emails.',
+        },
+      ],
+    },
+    {
+      id: 'mcp-calendar',
+      name: 'Google Calendar',
+      category: 'calendar',
+      description: 'Schedule meetings, reminders, and recurring digests via Google Calendar MCP.',
+      icon: 'CalendarClock',
+      accentColor: '#FBE3B5',
+      transport: 'streamable-http',
+      mcpUrl: 'https://calendarmcp.googleapis.com/mcp/v1',
+      requiresApiKey: false,
+      connected: false,
+      connectionModeLabel: 'Google OAuth Required • Click Connect',
+      tools: [
+        {
+          name: 'create_calendar_event',
+          description: 'Create or schedule a calendar event.',
+        },
+      ],
+    },
+    {
+      id: 'mcp-drive',
+      name: 'Google Drive',
+      category: 'drive',
+      description: 'Search, organize, and link workspace files via Google Drive MCP.',
+      icon: 'HardDrive',
+      accentColor: '#DCE8C8',
+      transport: 'streamable-http',
+      mcpUrl: 'https://drivemcp.googleapis.com/mcp/v1',
+      requiresApiKey: false,
+      connected: false,
+      connectionModeLabel: 'Google OAuth Required • Click Connect',
+      tools: [
+        {
+          name: 'search_drive_files',
+          description: 'Find files and folders in Google Drive.',
+        },
+      ],
+    },
+    {
+      id: 'mcp-google-docs',
+      name: 'Google Docs',
+      category: 'docs',
+      description: 'Create structured documents via Google Docs MCP + local .docx export.',
+      icon: 'FileText',
+      accentColor: '#CBE0F5',
+      transport: 'streamable-http',
+      mcpUrl: 'https://docsmcp.googleapis.com/mcp/v1',
+      requiresApiKey: false,
+      connected: false,
+      connectionModeLabel: 'Google OAuth Required • Click Connect',
+      tools: [
+        {
+          name: 'create_word_doc',
+          description: 'Create a formatted Google Doc / .docx document.',
+        },
+      ],
+    },
+    {
+      id: 'mcp-google-sheets',
+      name: 'Google Sheets',
+      category: 'sheets',
+      description: 'Build trackers and budgets via Google Sheets MCP + local .xlsx export.',
+      icon: 'FileSpreadsheet',
+      accentColor: '#CBE7D3',
+      transport: 'streamable-http',
+      mcpUrl: 'https://sheetsmcp.googleapis.com/mcp/v1',
+      requiresApiKey: false,
+      connected: false,
+      connectionModeLabel: 'Google OAuth Required • Click Connect',
+      tools: [
+        {
+          name: 'create_excel_sheet',
+          description: 'Create a multi-column Google Sheet / .xlsx workbook.',
+        },
+      ],
+    },
+    {
+      id: 'mcp-notion',
+      name: 'Notion',
+      category: 'notion',
+      description: 'Sync meeting notes, project pages, and databases with Notion Cloud MCP.',
+      icon: 'NotebookPen',
+      accentColor: '#E5DDD0',
+      transport: 'streamable-http',
+      mcpUrl: 'https://mcp.notion.com/mcp',
+      requiresApiKey: false,
+      connected: false,
+      connectionModeLabel: 'Notion OAuth • Click Connect to Sign In',
+      tools: [
+        {
+          name: 'notion_append_page',
+          description: 'Append structured notes to a Notion page.',
+        },
+        {
+          name: 'notion_search',
+          description: 'Search pages and databases in Notion.',
+        },
+      ],
+    },
+    {
+      id: 'mcp-web-search',
+      name: 'Web Search (Built-in)',
+      category: 'web',
+      description: 'Built-in compact web search & token-trimmed webpage reader with 0 API keys.',
+      icon: 'Globe',
+      accentColor: '#D6CCF7',
+      transport: 'builtin',
+      packageName: '@jerry/web-search-mcp',
+      requiresApiKey: false,
+      connected: true,
+      connectionModeLabel: 'Built-in Zero-Key Search & Fetch',
+      lastSyncedAt: new Date().toISOString(),
+      tools: [
+        {
+          name: 'web_search',
+          description: 'Search the web cleanly with compact, low-token summaries.',
+        },
+        {
+          name: 'fetch_url_compact',
+          description: 'Fetch a webpage and strip noisy HTML to save tokens.',
+        },
+      ],
+    },
+    {
+      id: 'mcp-tavily',
+      name: 'Tavily Research MCP',
+      category: 'web',
+      description: 'AI-focused web search & concise extraction via Tavily Cloud MCP.',
+      icon: 'Compass',
+      accentColor: '#D6E8F8',
+      transport: 'streamable-http',
+      mcpUrl: 'https://mcp.tavily.com/mcp',
+      requiresApiKey: false,
+      connected: false,
+      connectionModeLabel: 'Tavily OAuth • Click Connect to Sign In',
+      tools: [
+        {
+          name: 'tavily_search',
+          description: 'Run AI-ready web search via Tavily MCP.',
+        },
+      ],
+    },
+  ];
+
+  const agents: CustomAgent[] = [
+    {
+      id: 'agent-scheduler',
+      name: 'Cadence',
+      tagline: 'Gmail & Google Calendar Concierge',
+      emoji: 'calendar',
+      kind: 'builtin',
+      preferredTier: 'lite',
+      systemPrompt:
+        'You are Cadence, Jerry’s scheduling specialist for Gmail and Google Calendar. Convert requests into concise scheduled emails or calendar events using minimal tokens.',
+      allowedTools: ['schedule_email', 'create_calendar_event'],
+      createdAt: new Date().toISOString(),
+      runsCount: 0,
+    },
+    {
+      id: 'agent-studio',
+      name: 'Mochi',
+      tagline: 'Google Docs, Sheets & Notion Maker',
+      emoji: 'file-text',
+      kind: 'builtin',
+      preferredTier: 'balanced',
+      systemPrompt:
+        'You are Mochi, Jerry’s workspace maker. Produce clean, well-structured Google Docs (.docx), Google Sheets (.xlsx), and Notion notes.',
+      allowedTools: ['create_word_doc', 'create_excel_sheet', 'notion_append_page'],
+      createdAt: new Date().toISOString(),
+      runsCount: 0,
+    },
+    {
+      id: 'agent-saver',
+      name: 'Pip',
+      tagline: 'Ultra-Frugal Web Research & Digest Bot',
+      emoji: 'leaf',
+      kind: 'builtin',
+      preferredTier: 'lite',
+      systemPrompt:
+        'You are Pip, optimized for maximum token savings. Use web_search and fetch_url_compact and answer in crisp bullets.',
+      allowedTools: ['web_search', 'fetch_url_compact', 'summarize_inbox_digest'],
+      createdAt: new Date().toISOString(),
+      runsCount: 0,
+    },
+  ];
+
+  const tasks: ScheduledTask[] = [
+    {
+      id: 'task-welcome-digest',
+      title: 'Monday Morning Weekly Goals Sheet',
+      category: 'spreadsheet',
+      scheduleType: 'cron',
+      cronExpression: '0 9 * * 1',
+      promptOrPayload:
+        'Create a compact weekly priorities tracker for the team.',
+      targetAppId: 'mcp-google-sheets',
+      recipientOrChannel: 'Google Sheets',
+      enabled: true,
+      status: 'scheduled',
+      runCount: 0,
+      createdAt: new Date().toISOString(),
+    },
+  ];
+

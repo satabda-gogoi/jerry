@@ -93,3 +93,87 @@ export async function executeScheduledTaskNow(
         }
       }
     } else {
+      const res = await runJerryTurn({ prompt: task.promptOrPayload });
+      summary = res.content;
+    }
+
+    task.lastRunAt = new Date().toISOString();
+    task.lastResult = summary;
+    task.lastArtifactId = artifactId;
+    task.runCount += 1;
+    task.status = task.scheduleType === 'once' ? 'completed' : 'scheduled';
+    if (task.scheduleType === 'once') {
+      task.enabled = false;
+    }
+    saveDb(db);
+    return task;
+  } catch (err) {
+    task.status = 'error';
+    task.lastResult = err instanceof Error ? err.message : String(err);
+    saveDb(db);
+    return task;
+  } finally {
+    activeTaskIds.delete(taskId);
+  }
+}
+
+async function checkDueNonCronTasks(): Promise<void> {
+  const db = loadDb();
+  const now = Date.now();
+
+  for (const task of db.tasks) {
+    if (!task.enabled || activeTaskIds.has(task.id)) continue;
+
+    if (task.scheduleType === 'once' && task.runAt) {
+      const dueMs = new Date(task.runAt).getTime();
+      if (!Number.isNaN(dueMs) && dueMs <= now) {
+        await executeScheduledTaskNow(task.id);
+      }
+    } else if (task.scheduleType === 'interval' && task.intervalMinutes && task.intervalMinutes > 0) {
+      const lastMs = task.lastRunAt
+        ? new Date(task.lastRunAt).getTime()
+        : new Date(task.createdAt).getTime();
+      const intervalMs = task.intervalMinutes * 60 * 1000;
+      if (now - lastMs >= intervalMs) {
+        await executeScheduledTaskNow(task.id);
+      }
+    }
+  }
+}
+
+export function syncSchedulerJobs(): void {
+  for (const job of cronJobs.values()) {
+    job.stop();
+  }
+  cronJobs.clear();
+
+  const db = loadDb();
+  for (const task of db.tasks) {
+    if (!task.enabled) continue;
+    if (task.scheduleType === 'cron' && task.cronExpression) {
+      if (cron.validate(task.cronExpression)) {
+        const job = cron.schedule(task.cronExpression, () => {
+          void executeScheduledTaskNow(task.id);
+        });
+        cronJobs.set(task.id, job);
+      }
+    }
+  }
+
+  if (!tickerHandle) {
+    tickerHandle = setInterval(() => {
+      void checkDueNonCronTasks();
+    }, 5000);
+  }
+}
+
+export function stopSchedulerJobs(): void {
+  for (const job of cronJobs.values()) {
+    job.stop();
+  }
+  cronJobs.clear();
+  if (tickerHandle) {
+    clearInterval(tickerHandle);
+    tickerHandle = null;
+  }
+}

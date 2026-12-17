@@ -1078,3 +1078,468 @@ function migrateLegacyJsonToSqlite(conn: DatabaseSync): void {
       const parsed = normalizeLoadedDb(
         JSON.parse(fs.readFileSync(legacySinglePath, 'utf-8')) as JerryDatabase,
       );
+      writeProfileDbToSqlite(conn, defaultId, parsed);
+    } catch {
+      // ignore corrupted legacy file
+    }
+  }
+}
+
+function loadProfilesIndex(): ProfilesIndex {
+  const conn = getSqlite();
+  const rows = conn
+    .prepare(
+      'SELECT id, name, avatar_color, password_hash, salt, created_at FROM profiles ORDER BY created_at ASC',
+    )
+    .all() as Array<{
+    id: string;
+    name: string;
+    avatar_color: string;
+    password_hash: string | null;
+    salt: string | null;
+    created_at: string;
+  }>;
+
+  const meta = conn
+    .prepare('SELECT value FROM app_meta WHERE key = ?')
+    .get('active_profile_id') as { value?: string } | undefined;
+
+  const profiles: LocalProfileRecord[] = rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    avatarColor: r.avatar_color,
+    passwordHash: r.password_hash ?? undefined,
+    salt: r.salt ?? undefined,
+    createdAt: r.created_at,
+  }));
+
+  if (profiles.length === 0) {
+    const defaultId = 'profile-default';
+    const createdAt = new Date().toISOString();
+    conn
+      .prepare(
+        'INSERT INTO profiles (id, name, avatar_color, password_hash, salt, created_at) VALUES (?, ?, ?, NULL, NULL, ?)',
+      )
+      .run(defaultId, 'Default Workspace', '#F6C6B8', createdAt);
+    conn
+      .prepare('INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)')
+      .run('active_profile_id', defaultId);
+    return {
+      activeProfileId: defaultId,
+      profiles: [
+        {
+          id: defaultId,
+          name: 'Default Workspace',
+          avatarColor: '#F6C6B8',
+          createdAt,
+        },
+      ],
+    };
+  }
+
+  return {
+    activeProfileId: meta?.value || profiles[0].id,
+    profiles,
+  };
+}
+
+export function getActiveProfileRecord(): LocalProfileRecord {
+  const idx = loadProfilesIndex();
+  return (
+    idx.profiles.find((p) => p.id === idx.activeProfileId) || idx.profiles[0]
+  );
+}
+
+export function isActiveProfileLocked(): boolean {
+  const active = getActiveProfileRecord();
+  if (!active.passwordHash) return false;
+  return !unlockedProfileIds.has(active.id);
+}
+
+export function createProfile(params: {
+  name: string;
+  password?: string;
+}): LocalProfileSummary {
+  const conn = getSqlite();
+  const idx = loadProfilesIndex();
+  const id = `profile-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+  const color = PROFILE_COLORS[idx.profiles.length % PROFILE_COLORS.length];
+  let salt: string | undefined;
+  let passwordHash: string | undefined;
+  if (params.password && params.password.trim()) {
+    salt = crypto.randomBytes(16).toString('hex');
+    passwordHash = hashPassword(params.password.trim(), salt);
+  }
+
+  const createdAt = new Date().toISOString();
+  const record: LocalProfileRecord = {
+    id,
+    name: params.name.trim(),
+    avatarColor: color,
+    salt,
+    passwordHash,
+    createdAt,
+  };
+
+  const newDb = createInitialDb();
+  const currentDb = loadDb();
+  newDb.providers = JSON.parse(JSON.stringify(currentDb.providers));
+  newDb.secrets = { ...currentDb.secrets };
+  newDb.googleOAuthClientId = currentDb.googleOAuthClientId;
+  newDb.googleOAuthClientSecret = currentDb.googleOAuthClientSecret;
+
+  conn
+    .prepare(
+      'INSERT INTO profiles (id, name, avatar_color, password_hash, salt, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    )
+    .run(record.id, record.name, record.avatarColor, record.passwordHash ?? null, record.salt ?? null, createdAt);
+  conn
+    .prepare('INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)')
+    .run('active_profile_id', id);
+
+  if (passwordHash) {
+    unlockedProfileIds.add(id);
+  }
+  saveDb(newDb, id);
+  return toProfileSummary(record);
+}
+
+export function switchProfile(profileId: string, password?: string): {
+  ok: boolean;
+  locked: boolean;
+  error?: string;
+} {
+  const conn = getSqlite();
+  const idx = loadProfilesIndex();
+  const target = idx.profiles.find((p) => p.id === profileId);
+  if (!target) {
+    return { ok: false, locked: isActiveProfileLocked(), error: 'Profile not found.' };
+  }
+
+  conn
+    .prepare('INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)')
+    .run('active_profile_id', target.id);
+
+  if (!target.passwordHash) {
+    return { ok: true, locked: false };
+  }
+  if (unlockedProfileIds.has(target.id)) {
+    return { ok: true, locked: false };
+  }
+  if (password && target.salt) {
+    const check = hashPassword(password, target.salt);
+    if (check === target.passwordHash) {
+      unlockedProfileIds.add(target.id);
+      return { ok: true, locked: false };
+    }
+    return { ok: false, locked: true, error: 'Incorrect password.' };
+  }
+  return { ok: true, locked: true };
+}
+
+export function unlockActiveProfile(password: string): {
+  ok: boolean;
+  error?: string;
+} {
+  const active = getActiveProfileRecord();
+  if (!active.passwordHash || !active.salt) {
+    return { ok: true };
+  }
+  const check = hashPassword(password, active.salt);
+  if (check !== active.passwordHash) {
+    return { ok: false, error: 'Incorrect profile password.' };
+  }
+  unlockedProfileIds.add(active.id);
+  return { ok: true };
+}
+
+export function lockActiveProfile(): void {
+  const active = getActiveProfileRecord();
+  unlockedProfileIds.delete(active.id);
+}
+
+export function updateActiveProfile(params: {
+  name?: string;
+  password?: string;
+  removePassword?: boolean;
+}): LocalProfileSummary {
+  const conn = getSqlite();
+  const active = getActiveProfileRecord();
+
+  if (params.name && params.name.trim()) {
+    active.name = params.name.trim();
+  }
+  if (params.removePassword) {
+    delete active.passwordHash;
+    delete active.salt;
+    unlockedProfileIds.delete(active.id);
+  } else if (params.password && params.password.trim()) {
+    const salt = crypto.randomBytes(16).toString('hex');
+    active.salt = salt;
+    active.passwordHash = hashPassword(params.password.trim(), salt);
+    unlockedProfileIds.add(active.id);
+  }
+
+  conn
+    .prepare('UPDATE profiles SET name = ?, password_hash = ?, salt = ? WHERE id = ?')
+    .run(active.name, active.passwordHash ?? null, active.salt ?? null, active.id);
+
+  return toProfileSummary(active);
+}
+
+export function deleteProfile(profileId: string): void {
+  const conn = getSqlite();
+  const idx = loadProfilesIndex();
+  if (idx.profiles.length <= 1) return;
+  const remaining = idx.profiles.filter((p) => p.id !== profileId);
+  if (idx.activeProfileId === profileId) {
+    conn
+      .prepare('INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)')
+      .run('active_profile_id', remaining[0].id);
+  }
+  unlockedProfileIds.delete(profileId);
+  cachedProfileDbs.delete(profileId);
+  conn.prepare('DELETE FROM profiles WHERE id = ?').run(profileId);
+}
+
+export function loadDb(profileIdOverride?: string): JerryDatabase {
+  const conn = getSqlite();
+  const profileId = profileIdOverride || getActiveProfileRecord().id;
+  const cached = cachedProfileDbs.get(profileId);
+  if (cached) return cached;
+
+  const stateRow = conn
+    .prepare('SELECT * FROM profile_state WHERE profile_id = ?')
+    .get(profileId) as
+    | {
+        providers_json: string;
+        connectors_json: string;
+        tasks_json: string;
+        agents_json: string;
+        artifacts_json: string;
+        token_stats_json: string;
+        token_settings_json: string;
+        prompt_cache_json: string;
+        active_chat_id: string;
+      }
+    | undefined;
+
+  if (stateRow) {
+    try {
+      const chatRows = conn
+        .prepare(
+          'SELECT id, title, rolling_summary, created_at, updated_at FROM chats WHERE profile_id = ? ORDER BY seq ASC',
+        )
+        .all(profileId) as Array<{
+        id: string;
+        title: string;
+        rolling_summary: string;
+        created_at: string;
+        updated_at: string;
+      }>;
+
+      const msgRows = conn
+        .prepare(
+          'SELECT * FROM chat_messages WHERE profile_id = ? ORDER BY chat_id, seq ASC',
+        )
+        .all(profileId) as Array<{
+        chat_id: string;
+        id: string;
+        role: 'user' | 'assistant';
+        content: string;
+        agent_id: string | null;
+        tool_calls_json: string | null;
+        artifacts_json: string | null;
+        scheduled_task_json: string | null;
+        metrics_json: string | null;
+        created_at: string;
+      }>;
+
+      const msgsByChat = new Map<string, ChatMessage[]>();
+      for (const r of msgRows) {
+        const list = msgsByChat.get(r.chat_id) || [];
+        list.push({
+          id: r.id,
+          role: r.role,
+          content: r.content,
+          agentId: r.agent_id ?? undefined,
+          toolCalls: r.tool_calls_json ? JSON.parse(r.tool_calls_json) : undefined,
+          artifacts: r.artifacts_json ? JSON.parse(r.artifacts_json) : undefined,
+          scheduledTask: r.scheduled_task_json
+            ? JSON.parse(r.scheduled_task_json)
+            : undefined,
+          metrics: r.metrics_json ? JSON.parse(r.metrics_json) : undefined,
+          createdAt: r.created_at,
+        });
+        msgsByChat.set(r.chat_id, list);
+      }
+
+      const chats: ChatSession[] = chatRows.map((c) => ({
+        id: c.id,
+        title: c.title,
+        rollingSummary: c.rolling_summary,
+        messages: msgsByChat.get(c.id) || [],
+        createdAt: c.created_at,
+        updatedAt: c.updated_at,
+      }));
+
+      const memRows = conn
+        .prepare('SELECT * FROM memories WHERE profile_id = ? ORDER BY updated_at DESC')
+        .all(profileId) as Array<{
+        id: string;
+        key: string;
+        value: string;
+        category: MemoryItem['category'];
+        source: MemoryItem['source'];
+        created_at: string;
+        updated_at: string | null;
+      }>;
+
+      const memories: MemoryItem[] = memRows.map((m) => ({
+        id: m.id,
+        key: m.key,
+        value: m.value,
+        category: m.category,
+        source: m.source,
+        createdAt: m.created_at,
+        lastUsedAt: m.updated_at ?? undefined,
+      }));
+
+      const secrets = readSecretRecord<Record<string, string>>(
+        conn,
+        profileId,
+        'llm_secrets',
+        {},
+      );
+      const mcpOAuth = readSecretRecord<Record<string, McpOAuthState>>(
+        conn,
+        profileId,
+        'mcp_oauth',
+        {},
+      );
+      const mcpSecrets = readSecretRecord<Record<string, McpCustomSecret>>(
+        conn,
+        profileId,
+        'mcp_secrets',
+        {},
+      );
+      const googleOAuth = readSecretRecord<{
+        clientId?: string | null;
+        clientSecret?: string | null;
+      }>(conn, profileId, 'google_oauth', {});
+
+      const providers = JSON.parse(stateRow.providers_json) as LlmProviderConfig[];
+      // Ensure provider UI flags match actual decrypted secrets
+      for (const p of providers) {
+        if (!p.isLocal) {
+          const key = secrets[p.id];
+          if (key) {
+            p.hasApiKey = true;
+            p.apiKeyMasked = maskSecret(key);
+          } else if (p.hasApiKey && !key) {
+            p.hasApiKey = false;
+            p.apiKeyMasked = '';
+            p.enabled = false;
+          }
+        }
+      }
+
+      const assembled = normalizeLoadedDb({
+        providers,
+        secrets,
+        mcpOAuth,
+        mcpSecrets,
+        googleOAuthClientId: googleOAuth.clientId || undefined,
+        googleOAuthClientSecret: googleOAuth.clientSecret || undefined,
+        connectors: JSON.parse(stateRow.connectors_json) as McpAppConnector[],
+        tasks: JSON.parse(stateRow.tasks_json) as ScheduledTask[],
+        agents: JSON.parse(stateRow.agents_json) as CustomAgent[],
+        artifacts: JSON.parse(stateRow.artifacts_json) as GeneratedArtifact[],
+        memories,
+        rollingSummary: '',
+        chats,
+        activeChatId: stateRow.active_chat_id,
+        tokenStats: JSON.parse(stateRow.token_stats_json) as TokenSavingsBreakdown,
+        tokenSettings: JSON.parse(stateRow.token_settings_json) as TokenSaverSettings,
+        messages: [],
+        promptCache: JSON.parse(stateRow.prompt_cache_json || '{}'),
+      });
+
+      const activeChat = getActiveChat(assembled);
+      assembled.rollingSummary = activeChat.rollingSummary;
+      assembled.messages = activeChat.messages;
+
+      cachedProfileDbs.set(profileId, assembled);
+      return assembled;
+    } catch {
+      // Fall back to fresh DB below
+    }
+  }
+
+  const initial = createInitialDb();
+  cachedProfileDbs.set(profileId, initial);
+  saveDb(initial, profileId);
+  return initial;
+}
+
+export function saveDb(db: JerryDatabase, profileIdOverride?: string): void {
+  const conn = getSqlite();
+  const profileId = profileIdOverride || getActiveProfileRecord().id;
+  cachedProfileDbs.set(profileId, db);
+  writeProfileDbToSqlite(conn, profileId, db);
+}
+
+export function toBootstrapState(db: JerryDatabase): JerryBootstrapState {
+  const port = Number(process.env.PORT || 4310);
+  const idx = loadProfilesIndex();
+  const activeProfile = getActiveProfileRecord();
+  const locked = isActiveProfileLocked();
+
+  if (locked) {
+    return {
+      locked: true,
+      profiles: idx.profiles.map(toProfileSummary),
+      activeProfile: toProfileSummary(activeProfile),
+      providers: [],
+      connectors: [],
+      tasks: [],
+      agents: [],
+      artifacts: [],
+      memories: [],
+      rollingSummary: '',
+      chats: [],
+      activeChatId: '',
+      tokenStats: db.tokenStats,
+      tokenSettings: db.tokenSettings,
+      messages: [],
+      googleOAuthConfigured: false,
+      oauthCallbackUrl: `http://localhost:${port}/api/oauth/callback`,
+    };
+  }
+
+  const active = getActiveChat(db);
+  return {
+    locked: false,
+    profiles: idx.profiles.map(toProfileSummary),
+    activeProfile: toProfileSummary(activeProfile),
+    providers: db.providers,
+    connectors: db.connectors,
+    tasks: db.tasks,
+    agents: db.agents,
+    artifacts: db.artifacts,
+    memories: db.memories,
+    rollingSummary: active.rollingSummary,
+    chats: db.chats.map((c) => ({
+      id: c.id,
+      title: c.title,
+      messageCount: c.messages.filter((m) => m.id !== 'msg-welcome').length,
+      updatedAt: c.updatedAt,
+    })),
+    activeChatId: active.id,
+    tokenStats: db.tokenStats,
+    tokenSettings: db.tokenSettings,
+    messages: active.messages.slice(-50),
+    googleOAuthConfigured: Boolean(db.googleOAuthClientId),
+    oauthCallbackUrl: `http://localhost:${port}/api/oauth/callback`,
+  };
+}

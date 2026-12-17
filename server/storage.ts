@@ -788,3 +788,293 @@ function normalizeLoadedDb(parsed: JerryDatabase): JerryDatabase {
   parsed.memories = parsed.memories || [];
   parsed.rollingSummary = parsed.rollingSummary || '';
   if (parsed.tokenSettings && parsed.tokenSettings.memoryRecall === undefined) {
+    parsed.tokenSettings.memoryRecall = true;
+  }
+  if (!parsed.chats || parsed.chats.length === 0) {
+    const migrated = createChatSession('Previous Studio Chat');
+    if (parsed.messages && parsed.messages.length > 0) {
+      migrated.messages = parsed.messages;
+      migrated.rollingSummary = parsed.rollingSummary || '';
+      const firstUser = parsed.messages.find((m) => m.role === 'user');
+      if (firstUser) {
+        migrated.title = firstUser.content.replace(/\s+/g, ' ').trim().slice(0, 40);
+      }
+    }
+    parsed.chats = [migrated];
+    parsed.activeChatId = migrated.id;
+  }
+  if (fresh.googleOAuthClientId && !parsed.googleOAuthClientId) {
+    parsed.googleOAuthClientId = fresh.googleOAuthClientId;
+  }
+  if (fresh.googleOAuthClientSecret && !parsed.googleOAuthClientSecret) {
+    parsed.googleOAuthClientSecret = fresh.googleOAuthClientSecret;
+  }
+  const existingMap = new Map(
+    (parsed.connectors || []).map((c) => [c.id, c]),
+  );
+  const existingCustom = (parsed.connectors || []).filter(
+    (c) => c.isCustom && c.id !== 'mcp-serpapi',
+  );
+  parsed.connectors = [
+    ...existingCustom,
+    ...fresh.connectors.map((c) => {
+      const prev = existingMap.get(c.id);
+      const hasRealToken = Boolean(parsed.mcpOAuth?.[c.id]?.accessToken);
+      if (c.transport === 'builtin') {
+        return { ...c, connected: prev ? prev.connected : c.connected };
+      }
+      if (hasRealToken && prev?.connected) {
+        return {
+          ...c,
+          connected: true,
+          connectionModeLabel: prev.connectionModeLabel,
+          tools: prev.tools?.length ? prev.tools : c.tools,
+          lastSyncedAt: prev.lastSyncedAt,
+        };
+      }
+      return c;
+    }),
+  ];
+  parsed.tasks = (parsed.tasks || []).filter(
+    (t) =>
+      (t.category as string) !== 'social_post' &&
+      (t.category as string) !== 'presentation',
+  );
+  if (parsed.artifacts) {
+    parsed.artifacts = parsed.artifacts.filter(
+      (a) => (a.kind as string) !== 'pptx',
+    );
+  }
+  for (const ag of parsed.agents || []) {
+    if (ag.id === 'agent-scheduler') ag.emoji = 'calendar';
+    else if (ag.id === 'agent-studio') ag.emoji = 'file-text';
+    else if (ag.id === 'agent-saver') ag.emoji = 'leaf';
+  }
+  const envGeminiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (envGeminiKey && !parsed.secrets?.gemini) {
+    parsed.secrets.gemini = envGeminiKey;
+    const gem = parsed.providers.find((p) => p.id === 'gemini');
+    if (gem) {
+      gem.hasApiKey = true;
+      gem.apiKeyMasked = maskSecret(envGeminiKey);
+      gem.enabled = true;
+    }
+  }
+  return parsed;
+}
+
+function writeSecretRecord(
+  conn: DatabaseSync,
+  profileId: string,
+  secretKey: string,
+  value: unknown,
+): void {
+  const dir = getDataDir();
+  const { mode, payload } = encryptSecretPayload(JSON.stringify(value ?? null), dir);
+  conn
+    .prepare(
+      `INSERT INTO encrypted_secrets (profile_id, secret_key, mode, payload, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(profile_id, secret_key) DO UPDATE SET
+         mode = excluded.mode,
+         payload = excluded.payload,
+         updated_at = excluded.updated_at`,
+    )
+    .run(profileId, secretKey, mode, payload, new Date().toISOString());
+}
+
+function readSecretRecord<T>(
+  conn: DatabaseSync,
+  profileId: string,
+  secretKey: string,
+  fallback: T,
+): T {
+  const row = conn
+    .prepare('SELECT mode, payload FROM encrypted_secrets WHERE profile_id = ? AND secret_key = ?')
+    .get(profileId, secretKey) as { mode?: string; payload?: string } | undefined;
+  if (!row?.mode || !row?.payload) return fallback;
+  const plain = decryptSecretPayload(row.mode, row.payload, getDataDir());
+  if (!plain) return fallback;
+  try {
+    return JSON.parse(plain) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeProfileDbToSqlite(
+  conn: DatabaseSync,
+  profileId: string,
+  db: JerryDatabase,
+): void {
+  const now = new Date().toISOString();
+  const activeChat = getActiveChat(db);
+
+  conn.exec('BEGIN IMMEDIATE');
+  try {
+    conn
+      .prepare(
+        `INSERT INTO profile_state (
+           profile_id, providers_json, connectors_json, tasks_json, agents_json,
+           artifacts_json, token_stats_json, token_settings_json, prompt_cache_json,
+           active_chat_id, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(profile_id) DO UPDATE SET
+           providers_json = excluded.providers_json,
+           connectors_json = excluded.connectors_json,
+           tasks_json = excluded.tasks_json,
+           agents_json = excluded.agents_json,
+           artifacts_json = excluded.artifacts_json,
+           token_stats_json = excluded.token_stats_json,
+           token_settings_json = excluded.token_settings_json,
+           prompt_cache_json = excluded.prompt_cache_json,
+           active_chat_id = excluded.active_chat_id,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        profileId,
+        JSON.stringify(db.providers),
+        JSON.stringify(db.connectors),
+        JSON.stringify(db.tasks),
+        JSON.stringify(db.agents),
+        JSON.stringify(db.artifacts),
+        JSON.stringify(db.tokenStats),
+        JSON.stringify(db.tokenSettings),
+        JSON.stringify(db.promptCache || {}),
+        activeChat.id,
+        now,
+      );
+
+    conn.prepare('DELETE FROM chat_messages WHERE profile_id = ?').run(profileId);
+    conn.prepare('DELETE FROM chats WHERE profile_id = ?').run(profileId);
+
+    const insertChat = conn.prepare(
+      `INSERT INTO chats (profile_id, id, seq, title, rolling_summary, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const insertMsg = conn.prepare(
+      `INSERT INTO chat_messages (
+         profile_id, chat_id, id, seq, role, content, agent_id,
+         tool_calls_json, artifacts_json, scheduled_task_json, metrics_json, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+
+    db.chats.forEach((chat, chatSeq) => {
+      insertChat.run(
+        profileId,
+        chat.id,
+        chatSeq,
+        chat.title,
+        chat.rollingSummary || '',
+        chat.createdAt,
+        chat.updatedAt,
+      );
+      chat.messages.forEach((msg, msgSeq) => {
+        insertMsg.run(
+          profileId,
+          chat.id,
+          msg.id,
+          msgSeq,
+          msg.role,
+          msg.content,
+          msg.agentId ?? null,
+          msg.toolCalls ? JSON.stringify(msg.toolCalls) : null,
+          msg.artifacts ? JSON.stringify(msg.artifacts) : null,
+          msg.scheduledTask ? JSON.stringify(msg.scheduledTask) : null,
+          msg.metrics ? JSON.stringify(msg.metrics) : null,
+          msg.createdAt,
+        );
+      });
+    });
+
+    conn.prepare('DELETE FROM memories WHERE profile_id = ?').run(profileId);
+    const insertMem = conn.prepare(
+      `INSERT INTO memories (profile_id, id, key, value, category, source, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const m of db.memories || []) {
+      insertMem.run(
+        profileId,
+        m.id,
+        m.key,
+        m.value,
+        m.category,
+        m.source,
+        m.createdAt,
+        m.lastUsedAt ?? null,
+      );
+    }
+
+    // Encrypt all sensitive credentials & tokens inside OS-protected vault
+    writeSecretRecord(conn, profileId, 'llm_secrets', db.secrets || {});
+    writeSecretRecord(conn, profileId, 'mcp_oauth', db.mcpOAuth || {});
+    writeSecretRecord(conn, profileId, 'mcp_secrets', db.mcpSecrets || {});
+    writeSecretRecord(conn, profileId, 'google_oauth', {
+      clientId: db.googleOAuthClientId || null,
+      clientSecret: db.googleOAuthClientSecret || null,
+    });
+
+    conn.exec('COMMIT');
+  } catch (err) {
+    conn.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+function migrateLegacyJsonToSqlite(conn: DatabaseSync): void {
+  const countRow = conn.prepare('SELECT COUNT(*) as cnt FROM profiles').get() as { cnt: number };
+  if (countRow && countRow.cnt > 0) return;
+
+  const idxPath = getProfilesIndexPath();
+  const legacySinglePath = getLegacyDbPath();
+
+  if (fs.existsSync(idxPath)) {
+    try {
+      const idx = JSON.parse(fs.readFileSync(idxPath, 'utf-8')) as ProfilesIndex;
+      if (idx.profiles?.length > 0) {
+        const insertProfile = conn.prepare(
+          'INSERT OR IGNORE INTO profiles (id, name, avatar_color, password_hash, salt, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        );
+        for (const p of idx.profiles) {
+          insertProfile.run(
+            p.id,
+            p.name,
+            p.avatarColor,
+            p.passwordHash ?? null,
+            p.salt ?? null,
+            p.createdAt,
+          );
+          const pPath = getProfileDbPath(p.id);
+          if (fs.existsSync(pPath)) {
+            const parsed = normalizeLoadedDb(
+              JSON.parse(fs.readFileSync(pPath, 'utf-8')) as JerryDatabase,
+            );
+            writeProfileDbToSqlite(conn, p.id, parsed);
+          }
+        }
+        conn
+          .prepare('INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)')
+          .run('active_profile_id', idx.activeProfileId || idx.profiles[0].id);
+        return;
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  const defaultId = 'profile-default';
+  const now = new Date().toISOString();
+  conn
+    .prepare(
+      'INSERT OR IGNORE INTO profiles (id, name, avatar_color, password_hash, salt, created_at) VALUES (?, ?, ?, NULL, NULL, ?)',
+    )
+    .run(defaultId, 'Default Workspace', '#F6C6B8', now);
+  conn
+    .prepare('INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)')
+    .run('active_profile_id', defaultId);
+
+  if (fs.existsSync(legacySinglePath)) {
+    try {
+      const parsed = normalizeLoadedDb(
+        JSON.parse(fs.readFileSync(legacySinglePath, 'utf-8')) as JerryDatabase,
+      );

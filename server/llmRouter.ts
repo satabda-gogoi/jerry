@@ -228,3 +228,168 @@ function selectRelevantTools(
   lazyPruning: boolean,
 ): { selected: ToolDecl[]; skippedCount: number } {
   const db = loadDb();
+  const connectedIds = new Set(
+    db.connectors.filter((c) => c.connected).map((c) => c.id),
+  );
+
+  // Gather built-in + live external MCP tools (skipping tools already handled natively)
+  const available: ToolDecl[] = [...ALL_BUILTIN_TOOLS];
+  const builtinNames = new Set(ALL_BUILTIN_TOOLS.map((t) => t.name));
+  for (const conn of db.connectors) {
+    if (!conn.connected) continue;
+    // Google Workspace tools already have lean built-in schemas + MCP/REST fallback;
+    // only inject external discovered tools for non-Google remote MCPs (Notion, Tavily, Custom MCPs)
+    if (conn.mcpUrl?.includes('googleapis.com')) continue;
+    if (conn.transport === 'streamable-http' || conn.transport === 'sse' || conn.transport === 'stdio') {
+      for (const t of conn.tools) {
+        if (!builtinNames.has(t.name) && !available.some((a) => a.name === t.name)) {
+          available.push({
+            name: t.name,
+            description: t.description.slice(0, 120),
+            parameters: (t.inputSchema as Record<string, unknown>) || {
+              type: 'object',
+              properties: {},
+            },
+            connectorId: conn.id,
+          });
+        }
+      }
+    }
+  }
+
+  // Filter out tools whose parent built-in connector is disconnected;
+  // local .docx and .xlsx generators remain available in Command Studio out of the box.
+  const activePool = available.filter((tool) => {
+    if (tool.name === 'web_search' || tool.name === 'fetch_url_compact') {
+      return connectedIds.has('mcp-web-search');
+    }
+    if (tool.name === 'send_email' || tool.name === 'summarize_inbox_digest') {
+      return connectedIds.has('mcp-gmail');
+    }
+    if (tool.name === 'create_calendar_event') {
+      return connectedIds.has('mcp-calendar');
+    }
+    return true;
+  });
+
+  if (!lazyPruning) {
+    return { selected: activePool, skippedCount: 0 };
+  }
+
+  const lower = prompt.toLowerCase();
+  const picked = new Set<string>();
+
+  if (/doc|word|docx|report|memo|letter|brief|contract|google doc/.test(lower)) {
+    picked.add('create_word_doc');
+  }
+  if (/excel|sheet|xlsx|spreadsheet|csv|table|budget|tracker|finance|google sheet/.test(lower)) {
+    picked.add('create_excel_sheet');
+  }
+  if (/schedule|every |cron|remind/.test(lower)) {
+    picked.add('schedule_task');
+  }
+  if (/email|mail|gmail|send.*to|draft|inbox/.test(lower)) {
+    if (activePool.some((p) => p.name === 'send_email')) picked.add('send_email');
+    if (/inbox|unread|summary|summarize|digest|recent/.test(lower)) {
+      if (activePool.some((p) => p.name === 'summarize_inbox_digest')) {
+        picked.add('summarize_inbox_digest');
+      }
+    }
+  }
+  if (/calendar|meeting|event|book|appointment|invite/.test(lower)) {
+    if (activePool.some((p) => p.name === 'create_calendar_event')) {
+      picked.add('create_calendar_event');
+    }
+  }
+  const isQuestionOrInfoQuery =
+    /search|google|look up|lookup|find|online|web|news|latest|today|current|recent|price|release|what is|what's|whats|who is|who's|what are|who are|tell me|explain|define|overview|details|info|about|compare|vs\b|review|verify|check\b|\?/.test(
+      lower,
+    );
+  const isBareGreeting = /^(hi|hello|hey|ok|okay|thanks|thank you|bye|yo|sup)[!.\s]*$/i.test(
+    lower,
+  );
+
+  if (isQuestionOrInfoQuery || (picked.size === 0 && !isBareGreeting)) {
+    if (activePool.some((p) => p.name === 'web_search')) {
+      picked.add('web_search');
+    }
+    if (activePool.some((p) => p.name === 'tavily_search')) {
+      picked.add('tavily_search');
+    }
+  }
+  if (/http|https|url|website|scrape|fetch|summarize link|read page/.test(lower)) {
+    if (activePool.some((p) => p.name === 'fetch_url_compact')) picked.add('fetch_url_compact');
+    if (activePool.some((p) => p.name === 'tavily_extract')) picked.add('tavily_extract');
+  }
+  if (/remember|save this|note that|don't forget|preference|my email|alias/.test(lower)) {
+    picked.add('save_memory');
+  }
+  if (/earlier|past|previous|last time|we discussed|did i|history|forgot|search memory/.test(lower)) {
+    picked.add('search_memory');
+  }
+  if (agent && agent.allowedTools.length > 0) {
+    for (const t of agent.allowedTools) {
+      if (activePool.some((p) => p.name === t)) picked.add(t);
+    }
+  }
+
+  // Include connected remote MCP tools when user mentions that app
+  for (const conn of db.connectors) {
+    if (!conn.connected || conn.transport === 'builtin') continue;
+    const keyWord = conn.name.toLowerCase().split(' ')[0];
+    if (lower.includes(conn.name.toLowerCase()) || lower.includes(keyWord)) {
+      for (const t of conn.tools) {
+        if (activePool.some((p) => p.name === t.name)) picked.add(t.name);
+      }
+    }
+  }
+
+  const selected = activePool.filter((t) => picked.has(t.name));
+  const skippedCount = Math.max(0, activePool.length - selected.length);
+  return { selected, skippedCount };
+}
+
+function chooseProviderAndModel(
+  prompt: string,
+  agent: CustomAgent | undefined,
+  requestedProviderId?: string,
+  requestedModelId?: string,
+): {
+  provider: LlmProviderConfig;
+  modelId: string;
+  routedToLite: boolean;
+  routingSavedTokensEstimate: number;
+} {
+  const db = loadDb();
+  const enabled = db.providers.filter((p) => p.enabled && (p.isLocal || p.hasApiKey));
+  if (enabled.length === 0) {
+    throw new Error(
+      'No active LLM configured yet. Add an API key in LLM Vault or enable Ollama/LM Studio.',
+    );
+  }
+
+  let provider =
+    (requestedProviderId && enabled.find((p) => p.id === requestedProviderId)) ||
+    enabled.find((p) => p.isDefault) ||
+    enabled[0];
+
+  let modelId = requestedModelId || provider.selectedModel;
+  let routedToLite = false;
+  let routingSavedTokensEstimate = 0;
+
+  if (db.tokenSettings.enabled && db.tokenSettings.smartTierRouting && !requestedModelId) {
+    const wordCount = prompt.trim().split(/\s+/).length;
+    const isComplex =
+      /analyze|architect|compare|strategy|multi-step|complex|refactor|deep/.test(
+        prompt.toLowerCase(),
+      ) || wordCount > 65;
+
+    const wantTier =
+      agent?.preferredTier && agent.preferredTier !== 'auto'
+        ? agent.preferredTier
+        : isComplex
+          ? 'balanced'
+          : 'lite';
+
+    const liteModel = provider.models.find((m) => m.tier === 'lite' || m.tier === 'local');
+    if (wantTier === 'lite' && liteModel && liteModel.id !== modelId) {

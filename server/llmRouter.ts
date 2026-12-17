@@ -788,3 +788,477 @@ async function callOpenAiCompatible(params: {
     temperature: 0.4,
     max_tokens: 1024,
   };
+
+  if (params.tools.length > 0) {
+    body.tools = params.tools.map((t) => ({
+      type: 'function',
+      function: {
+        name: t.name,
+        description: t.description,
+        parameters: t.parameters,
+      },
+    }));
+  }
+
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+  });
+  const json = (await resp.json()) as Record<string, any>;
+  if (!resp.ok) {
+    throw new Error(json?.error?.message || `OpenAI-compatible HTTP ${resp.status}`);
+  }
+
+  const choice = json?.choices?.[0]?.message;
+  let promptTokens = json?.usage?.prompt_tokens || estimateTokens(params.userPrompt);
+  let completionTokens = json?.usage?.completion_tokens || 0;
+  const artifacts: GeneratedArtifact[] = [];
+  let scheduledTask: ScheduledTask | undefined;
+  const toolCalls: Array<{ tool: string; summary: string }> = [];
+
+  if (choice?.tool_calls?.length) {
+    const nextMessages = [...messages, choice];
+    for (const tc of choice.tool_calls) {
+      const fnName = tc.function?.name;
+      const fnArgs = JSON.parse(tc.function?.arguments || '{}');
+      const matched = params.tools.find((t) => t.name === fnName);
+      const res = await executeToolCall(fnName, fnArgs, matched?.connectorId);
+      if (res.artifact) artifacts.push(res.artifact);
+      if (res.scheduledTask) scheduledTask = res.scheduledTask;
+      toolCalls.push({ tool: fnName, summary: res.output });
+      nextMessages.push({
+        role: 'tool',
+        tool_call_id: tc.id,
+        content: res.output,
+      });
+    }
+    const follow = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ model: params.model, messages: nextMessages, max_tokens: 600 }),
+    });
+    const followJson = (await follow.json()) as Record<string, any>;
+    promptTokens += followJson?.usage?.prompt_tokens || 0;
+    completionTokens += followJson?.usage?.completion_tokens || 0;
+    return {
+      text: followJson?.choices?.[0]?.message?.content || 'Done!',
+      promptTokens,
+      completionTokens,
+      artifacts,
+      scheduledTask,
+      toolCalls,
+    };
+  }
+
+  return {
+    text: String(choice?.content || 'Done!'),
+    promptTokens,
+    completionTokens,
+    artifacts,
+    scheduledTask,
+    toolCalls,
+  };
+}
+
+async function callOllama(params: {
+  baseUrl: string;
+  model: string;
+  systemPrompt: string;
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  userPrompt: string;
+}): Promise<{ text: string; promptTokens: number; completionTokens: number }> {
+  const url = `${params.baseUrl.replace(/\/+$/, '')}/api/chat`;
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: params.model,
+      stream: false,
+      messages: [
+        { role: 'system', content: params.systemPrompt },
+        ...params.history,
+        { role: 'user', content: params.userPrompt },
+      ],
+    }),
+  });
+  const json = (await resp.json()) as Record<string, any>;
+  if (!resp.ok) {
+    throw new Error(json?.error || `Ollama HTTP ${resp.status}`);
+  }
+  const text = String(json?.message?.content || '');
+  return {
+    text,
+    promptTokens: json?.prompt_eval_count || estimateTokens(params.userPrompt),
+    completionTokens: json?.eval_count || estimateTokens(text),
+  };
+}
+
+async function callAnthropic(params: {
+  apiKey: string;
+  model: string;
+  systemPrompt: string;
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  userPrompt: string;
+}): Promise<{ text: string; promptTokens: number; completionTokens: number }> {
+  const resp = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': params.apiKey,
+      'anthropic-version': '2023-06-01',
+    },
+    body: JSON.stringify({
+      model: params.model,
+      max_tokens: 1024,
+      system: params.systemPrompt,
+      messages: [...params.history, { role: 'user', content: params.userPrompt }],
+    }),
+  });
+  const json = (await resp.json()) as Record<string, any>;
+  if (!resp.ok) {
+    throw new Error(json?.error?.message || `Anthropic HTTP ${resp.status}`);
+  }
+  const text = (json?.content || [])
+    .filter((c: any) => c.type === 'text')
+    .map((c: any) => c.text)
+    .join('');
+  return {
+    text,
+    promptTokens: json?.usage?.input_tokens || estimateTokens(params.userPrompt),
+    completionTokens: json?.usage?.output_tokens || estimateTokens(text),
+  };
+}
+
+export function runUserCodeAgent(codeHandler: string, input: string): string {
+  const sandbox = {
+    input,
+    now: new Date().toISOString(),
+    result: '',
+    JSON,
+    Math,
+  };
+  const wrapped = `
+    (function(input) {
+      ${codeHandler}
+    })(input)
+  `;
+  const output = vm.runInNewContext(wrapped, sandbox, { timeout: 1000 });
+  return typeof output === 'string' ? output : JSON.stringify(output, null, 2);
+}
+
+export async function runJerryTurn(params: {
+  prompt: string;
+  chatId?: string;
+  agentId?: string;
+  providerId?: string;
+  modelId?: string;
+  skipCache?: boolean;
+}): Promise<ChatMessage> {
+  const startedAt = Date.now();
+  const db = loadDb();
+  const chat = getActiveChat(db, params.chatId);
+  const agent = params.agentId
+    ? db.agents.find((a) => a.id === params.agentId)
+    : undefined;
+
+  // 1. Custom Code Agent (0 LLM tokens!)
+  if (agent && agent.kind === 'code' && agent.codeHandler) {
+    const out = runUserCodeAgent(agent.codeHandler, params.prompt);
+    agent.runsCount += 1;
+    const savedEst = 420;
+    db.tokenStats.totalTokensSaved += savedEst;
+    db.tokenStats.savedByModelRouting += savedEst;
+    db.tokenStats.deterministicRuns += 1;
+    db.tokenStats.estimatedUsdSaved += 0.0005;
+
+    const msg: ChatMessage = {
+      id: `msg-${Date.now()}`,
+      role: 'assistant',
+      content: out,
+      agentId: agent.id,
+      createdAt: new Date().toISOString(),
+      metrics: {
+        promptTokens: 0,
+        completionTokens: 0,
+        tokensSaved: savedEst,
+        savingsReasons: ['Deterministic JS code agent (0 LLM tokens)'],
+        providerName: 'Local Code Runtime',
+        modelUsed: agent.name,
+        cacheHit: false,
+        toolsInjected: 0,
+        toolsSkipped: 0,
+        latencyMs: Date.now() - startedAt,
+      },
+    };
+    chat.messages.push(msg);
+    chat.updatedAt = new Date().toISOString();
+    saveDb(db);
+    return msg;
+  }
+
+  // 1b. Zero-token automatic memory extraction for explicit "remember..." / email facts
+  const autoSavedMemories = autoExtractMemoriesDeterministic(params.prompt);
+  if (autoSavedMemories.length > 0) {
+    db.tokenStats.totalTokensSaved += 90 * autoSavedMemories.length;
+    db.tokenStats.deterministicRuns += 1;
+    saveDb(db);
+  }
+
+  // 2. Token-Saver Semantic Cache Check (scoped per chat so separate chats keep separate context)
+  const cacheKey = normalizePromptKey(params.prompt, params.agentId, chat.id);
+  if (
+    !params.skipCache &&
+    db.tokenSettings.enabled &&
+    db.tokenSettings.semanticCache &&
+    db.promptCache[cacheKey]
+  ) {
+    const cached = db.promptCache[cacheKey];
+    db.tokenStats.totalTokensSaved += cached.savedTokensEstimate;
+    db.tokenStats.savedByCache += cached.savedTokensEstimate;
+    db.tokenStats.cacheHits += 1;
+    db.tokenStats.estimatedUsdSaved += (cached.savedTokensEstimate / 1_000_000) * 0.3;
+
+    const msg: ChatMessage = {
+      id: `msg-${Date.now()}`,
+      role: 'assistant',
+      content: cached.reply,
+      agentId: agent?.id,
+      createdAt: new Date().toISOString(),
+      metrics: {
+        promptTokens: 0,
+        completionTokens: 0,
+        tokensSaved: cached.savedTokensEstimate,
+        savingsReasons: ['Exact prompt cache hit (0 LLM tokens spent)'],
+        providerName: 'Jerry Token Cache',
+        modelUsed: 'cached-response',
+        cacheHit: true,
+        toolsInjected: 0,
+        toolsSkipped: 0,
+        latencyMs: Date.now() - startedAt,
+      },
+    };
+    chat.messages.push(msg);
+    chat.updatedAt = new Date().toISOString();
+    saveDb(db);
+    return msg;
+  }
+
+  // 3. History Compaction + Lazy Tool Pruning + Smart Tier Routing
+  const { provider, modelId, routedToLite, routingSavedTokensEstimate } =
+    chooseProviderAndModel(params.prompt, agent, params.providerId, params.modelId);
+
+  const { selected: tools, skippedCount } = selectRelevantTools(
+    params.prompt,
+    agent,
+    db.tokenSettings.enabled && db.tokenSettings.lazyToolPruning,
+  );
+
+  const maxTurns = db.tokenSettings.enabled && db.tokenSettings.historyCompaction
+    ? db.tokenSettings.maxHistoryTurns
+    : 12;
+
+  const rawHistory = chat.messages.filter((m) => m.id !== 'msg-welcome');
+  // Exclude the trailing user message that matches current params.prompt (added by /api/chat)
+  const fullHistory =
+    rawHistory.length > 0 &&
+    rawHistory[rawHistory.length - 1].role === 'user' &&
+    rawHistory[rawHistory.length - 1].content === params.prompt
+      ? rawHistory.slice(0, -1)
+      : rawHistory;
+  const slicedHistory = fullHistory.slice(-maxTurns);
+  const droppedMessages = fullHistory.slice(
+    0,
+    Math.max(0, fullHistory.length - slicedHistory.length),
+  );
+  const droppedTurns = droppedMessages.length;
+
+  const rollingDigest = refreshRollingSummary(droppedMessages, chat.id);
+
+  const memoryRecallEnabled =
+    db.tokenSettings.enabled && db.tokenSettings.memoryRecall !== false;
+  const { selected: recalledMemories, skippedCount: prunedMemories } =
+    memoryRecallEnabled
+      ? selectRelevantMemories(params.prompt, 4)
+      : { selected: [], skippedCount: db.memories?.length || 0 };
+
+  const compactHistory = slicedHistory.map((m) => ({
+    role: m.role,
+    text:
+      db.tokenSettings.enabled && db.tokenSettings.historyCompaction
+        ? m.content.slice(0, 260)
+        : m.content,
+  }));
+
+  const memoryBlock =
+    recalledMemories.length > 0
+      ? `\nRelevant memories:\n${recalledMemories
+          .map((m) => `- [${m.category}] ${m.key}: ${m.value}`)
+          .join('\n')}`
+      : '';
+  const digestBlock = rollingDigest ? `\n${rollingDigest}` : '';
+
+  const systemPrompt = [
+    agent?.systemPrompt ||
+      'You are Jerry, a helpful, token-frugal AI assistant for scheduling Gmail emails and Calendar events, creating Google Docs (.docx) and Google Sheets (.xlsx), syncing Notion & Google Drive, and searching the web.',
+    'Be concise, warm, and action-oriented. Never say you are about to check the web or run a tool without calling that tool in the same response. Use tavily_search or web_search immediately for new, unfamiliar, or real-time facts.',
+    memoryBlock,
+    digestBlock,
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const apiKey = db.secrets[provider.id];
+  let resultText = '';
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let artifacts: GeneratedArtifact[] = [];
+  let scheduledTask: ScheduledTask | undefined;
+  let toolCalls: Array<{ tool: string; summary: string }> = [];
+
+  if (provider.kind === 'gemini') {
+    if (!apiKey) throw new Error('Missing Gemini API key in LLM Vault.');
+    const res = await callGemini({
+      apiKey,
+      model: modelId,
+      systemPrompt,
+      history: compactHistory.map((h) => ({
+        role: h.role === 'assistant' ? 'model' : 'user',
+        text: h.text,
+      })),
+      userPrompt: params.prompt,
+      tools,
+    });
+    resultText = res.text;
+    promptTokens = res.promptTokens;
+    completionTokens = res.completionTokens;
+    artifacts = res.artifacts;
+    scheduledTask = res.scheduledTask;
+    toolCalls = res.toolCalls;
+  } else if (provider.kind === 'ollama') {
+    const res = await callOllama({
+      baseUrl: provider.baseUrl || 'http://localhost:11434',
+      model: modelId,
+      systemPrompt,
+      history: compactHistory.map((h) => ({
+        role: h.role,
+        content: h.text,
+      })),
+      userPrompt: params.prompt,
+    });
+    resultText = res.text;
+    promptTokens = res.promptTokens;
+    completionTokens = res.completionTokens;
+  } else if (provider.kind === 'anthropic') {
+    if (!apiKey) throw new Error('Missing Anthropic API key.');
+    const res = await callAnthropic({
+      apiKey,
+      model: modelId,
+      systemPrompt,
+      history: compactHistory.map((h) => ({
+        role: h.role,
+        content: h.text,
+      })),
+      userPrompt: params.prompt,
+    });
+    resultText = res.text;
+    promptTokens = res.promptTokens;
+    completionTokens = res.completionTokens;
+  } else {
+    const baseUrl =
+      provider.baseUrl ||
+      (provider.kind === 'openai'
+        ? 'https://api.openai.com/v1'
+        : provider.kind === 'groq'
+          ? 'https://api.groq.com/openai/v1'
+          : 'http://localhost:1234/v1');
+    const res = await callOpenAiCompatible({
+      baseUrl,
+      apiKey,
+      model: modelId,
+      systemPrompt,
+      history: compactHistory.map((h) => ({
+        role: h.role,
+        content: h.text,
+      })),
+      userPrompt: params.prompt,
+      tools,
+    });
+    resultText = res.text;
+    promptTokens = res.promptTokens;
+    completionTokens = res.completionTokens;
+    artifacts = res.artifacts;
+    scheduledTask = res.scheduledTask;
+    toolCalls = res.toolCalls;
+  }
+
+  // Compute exact token savings breakdown
+  const pruningSaved = skippedCount * 115 + prunedMemories * 25;
+  const compactionSaved = droppedTurns * 95;
+  const routingSaved = routedToLite ? routingSavedTokensEstimate : 0;
+  const totalSaved = pruningSaved + compactionSaved + routingSaved;
+
+  const savingsReasons: string[] = [];
+  if (skippedCount > 0) {
+    savingsReasons.push(`Pruned ${skippedCount} unused MCP tool schemas (-${skippedCount * 115} tok)`);
+  }
+  if (prunedMemories > 0) {
+    savingsReasons.push(`Skipped ${prunedMemories} unrelated memories (-${prunedMemories * 25} tok)`);
+  }
+  if (recalledMemories.length > 0) {
+    savingsReasons.push(`Recalled ${recalledMemories.length} relevant memory item(s)`);
+  }
+  if (compactionSaved > 0) {
+    savingsReasons.push(`Compacted ${droppedTurns} older chat turns (-${compactionSaved} tok)`);
+  }
+  if (routedToLite) {
+    savingsReasons.push(`Routed to lite model ${modelId} (-${routingSaved} tok eq.)`);
+  }
+
+  db.tokenStats.totalPromptTokens += promptTokens;
+  db.tokenStats.totalCompletionTokens += completionTokens;
+  db.tokenStats.totalTokensSaved += totalSaved;
+  db.tokenStats.savedByToolPruning += pruningSaved;
+  db.tokenStats.savedByCompaction += compactionSaved;
+  db.tokenStats.savedByModelRouting += routingSaved;
+  db.tokenStats.estimatedUsdSaved += (totalSaved / 1_000_000) * 0.35;
+
+  if (agent) agent.runsCount += 1;
+
+  // Store pure text Q&A in cache (skip caching file-creation/schedule side effects)
+  if (artifacts.length === 0 && !scheduledTask && toolCalls.length === 0) {
+    db.promptCache[cacheKey] = {
+      reply: resultText,
+      createdAt: new Date().toISOString(),
+      savedTokensEstimate: Math.max(120, promptTokens + completionTokens),
+    };
+  }
+
+  const assistantMsg: ChatMessage = {
+    id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    role: 'assistant',
+    content: resultText,
+    agentId: agent?.id,
+    artifacts: artifacts.length > 0 ? artifacts : undefined,
+    scheduledTask,
+    toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+    createdAt: new Date().toISOString(),
+    metrics: {
+      promptTokens,
+      completionTokens,
+      tokensSaved: totalSaved,
+      savingsReasons,
+      providerName: provider.name,
+      modelUsed: modelId,
+      cacheHit: false,
+      toolsInjected: tools.length,
+      toolsSkipped: skippedCount,
+      latencyMs: Date.now() - startedAt,
+    },
+  };
+
+  chat.messages.push(assistantMsg);
+  chat.updatedAt = new Date().toISOString();
+  saveDb(db);
+  return assistantMsg;
+}

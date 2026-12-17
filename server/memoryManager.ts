@@ -148,3 +148,148 @@ export function selectRelevantMemories(
 
   const scored = db.memories.map((m) => {
     const memTokens = tokenize(`${m.key.replace(/_/g, ' ')} ${m.value} ${m.category}`);
+    let score = 0;
+    for (const t of memTokens) {
+      if (queryTokens.has(t)) score += 2;
+    }
+    if (askAll) score += 1;
+    if (m.category === 'preference') score += 0.5;
+    return { m, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  const selected = scored
+    .filter((s) => s.score >= 1)
+    .slice(0, maxItems)
+    .map((s) => s.m);
+
+  const now = new Date().toISOString();
+  for (const m of selected) {
+    m.lastUsedAt = now;
+  }
+  if (selected.length > 0) saveDb(db);
+
+  return {
+    selected,
+    skippedCount: Math.max(0, db.memories.length - selected.length),
+  };
+}
+
+/**
+ * Compresses turns that fell outside the recent compaction window into a compact
+ * rolling digest (<= 320 chars) with zero extra LLM calls.
+ */
+export function refreshRollingSummary(
+  droppedMessages: ChatMessage[],
+  chatId?: string,
+): string {
+  const db = loadDb();
+  const chat = getActiveChat(db, chatId);
+  if (droppedMessages.length === 0) {
+    return chat.rollingSummary || '';
+  }
+
+  const userSnippets = droppedMessages
+    .filter((m) => m.role === 'user')
+    .slice(-4)
+    .map((m) => m.content.replace(/\s+/g, ' ').trim().slice(0, 65));
+
+  if (userSnippets.length > 0) {
+    const digest = `Earlier topics: ${userSnippets.join(' | ')}`.slice(0, 320);
+    if (digest !== chat.rollingSummary) {
+      chat.rollingSummary = digest;
+      saveDb(db);
+    }
+  }
+  return chat.rollingSummary || '';
+}
+
+export interface PastSearchMatch {
+  kind: 'memory' | 'message' | 'task' | 'artifact';
+  title: string;
+  snippet: string;
+  timestamp: string;
+}
+
+export function searchPastInteractions(query: string): PastSearchMatch[] {
+  const db = loadDb();
+  const tokens = tokenize(query);
+  const qLower = query.trim().toLowerCase();
+  const results: Array<{ score: number; item: PastSearchMatch }> = [];
+
+  const scoreText = (text: string): number => {
+    const lower = text.toLowerCase();
+    let s = qLower && lower.includes(qLower) ? 4 : 0;
+    for (const t of tokens) {
+      if (lower.includes(t)) s += 2;
+    }
+    return s;
+  };
+
+  for (const m of db.memories || []) {
+    const s = scoreText(`${m.key} ${m.value} ${m.category}`);
+    if (s > 0 || !qLower) {
+      results.push({
+        score: s + 1,
+        item: {
+          kind: 'memory',
+          title: `${m.key} (${m.category})`,
+          snippet: m.value,
+          timestamp: m.createdAt,
+        },
+      });
+    }
+  }
+
+  const allMessages = (db.chats || []).flatMap((c) =>
+    c.messages.map((m) => ({ ...m, chatTitle: c.title })),
+  );
+  for (const msg of allMessages) {
+    if (msg.id === 'msg-welcome') continue;
+    const s = scoreText(msg.content);
+    if (s > 0) {
+      results.push({
+        score: s,
+        item: {
+          kind: 'message',
+          title: `${msg.role === 'user' ? 'You asked' : 'Jerry replied'} (${msg.chatTitle})`,
+          snippet: msg.content.slice(0, 200),
+          timestamp: msg.createdAt,
+        },
+      });
+    }
+  }
+
+  for (const t of db.tasks || []) {
+    const s = scoreText(`${t.title} ${t.promptOrPayload} ${t.lastResult || ''}`);
+    if (s > 0) {
+      results.push({
+        score: s,
+        item: {
+          kind: 'task',
+          title: `Scheduled: ${t.title}`,
+          snippet: t.lastResult || t.promptOrPayload,
+          timestamp: t.lastRunAt || t.createdAt,
+        },
+      });
+    }
+  }
+
+  for (const a of db.artifacts || []) {
+    const s = scoreText(`${a.title} ${a.fileName} ${a.previewSummary}`);
+    if (s > 0) {
+      results.push({
+        score: s,
+        item: {
+          kind: 'artifact',
+          title: `File: ${a.fileName}`,
+          snippet: a.previewSummary,
+          timestamp: a.createdAt,
+        },
+      });
+    }
+  }
+
+  results.sort((a, b) => b.score - a.score);
+  return results.slice(0, 6).map((r) => r.item);
+}

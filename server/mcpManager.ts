@@ -858,3 +858,142 @@ export async function createGoogleCalendarEvent(params: {
             start: { dateTime: startDate.toISOString() },
             end: { dateTime: endDate.toISOString() },
             ...(params.description ? { description: params.description } : {}),
+          },
+        },
+      }),
+    });
+    const mcpJson = (await mcpRes.json()) as any;
+    if (mcpRes.ok && !mcpJson?.result?.isError && !mcpJson?.error) {
+      return `Calendar event "${params.summary}" created via Google Calendar MCP.`;
+    }
+  } catch {
+    // Fall through to Calendar REST API
+  }
+
+  // 2. Fallback to Google Calendar REST API
+  const restRes = await fetch(
+    'https://www.googleapis.com/calendar/v3/calendars/primary/events',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        summary: params.summary,
+        description: params.description,
+        start: { dateTime: startDate.toISOString() },
+        end: { dateTime: endDate.toISOString() },
+      }),
+    },
+  );
+  const restJson = (await restRes.json()) as any;
+  if (!restRes.ok) {
+    throw new Error(
+      restJson?.error?.message || `Calendar API error (HTTP ${restRes.status})`,
+    );
+  }
+  return `Created Google Calendar event "${params.summary}" (${restJson.htmlLink || restJson.id}).`;
+}
+
+export async function fetchCompactWebpage(url: string): Promise<string> {
+  const res = await fetch(url, {
+    headers: { 'User-Agent': 'Jerry-Agentic-Studio/0.1 (Token-Saver Fetch)' },
+  });
+  if (!res.ok) {
+    throw new Error(`Fetch failed with HTTP ${res.status}`);
+  }
+  const html = await res.text();
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 3000);
+}
+
+export async function runBuiltinWebSearch(query: string): Promise<string> {
+  const cleanQuery = query.trim();
+  const lines: string[] = [];
+
+  try {
+    const url = `https://api.duckduckgo.com/?q=${encodeURIComponent(
+      cleanQuery,
+    )}&format=json&no_html=1&skip_disambig=1`;
+    const res = await fetch(url, {
+      headers: { 'User-Agent': 'Jerry-AI-Agent/0.1' },
+    });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        AbstractText?: string;
+        AbstractURL?: string;
+        Heading?: string;
+        RelatedTopics?: Array<{ Text?: string; FirstURL?: string }>;
+      };
+      if (data.AbstractText) {
+        lines.push(`${data.Heading || cleanQuery}: ${data.AbstractText} (${data.AbstractURL || ''})`);
+      }
+      for (const topic of (data.RelatedTopics || []).slice(0, 4)) {
+        if (topic.Text) {
+          lines.push(`- ${topic.Text} ${topic.FirstURL ? `(${topic.FirstURL})` : ''}`);
+        }
+      }
+    }
+  } catch {
+    // Fall through to Wikipedia / secondary search
+  }
+
+  // Fallback for newer entities / topics where DDG Instant Answer returns no abstract
+  if (lines.length === 0) {
+    try {
+      const wikiUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+        cleanQuery,
+      )}&format=json&srlimit=4`;
+      const wikiRes = await fetch(wikiUrl, {
+        headers: { 'User-Agent': 'Jerry-AI-Agent/0.1' },
+      });
+      if (wikiRes.ok) {
+        const wikiData = (await wikiRes.json()) as {
+          query?: { search?: Array<{ title: string; snippet: string }> };
+        };
+        const hits = wikiData?.query?.search || [];
+        if (hits.length > 0) {
+          const topTitle = hits[0].title;
+          try {
+            const sumRes = await fetch(
+              `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(
+                topTitle.replace(/\s+/g, '_'),
+              )}`,
+              { headers: { 'User-Agent': 'Jerry-AI-Agent/0.1' } },
+            );
+            if (sumRes.ok) {
+              const sum = (await sumRes.json()) as {
+                extract?: string;
+                content_urls?: { desktop?: { page?: string } };
+              };
+              if (sum.extract) {
+                lines.push(
+                  `${topTitle}: ${sum.extract} (${sum.content_urls?.desktop?.page || ''})`,
+                );
+              }
+            }
+          } catch {
+            // Keep snippet fallback below
+          }
+          for (const hit of hits.slice(0, 3)) {
+            const cleanSnip = hit.snippet.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+            lines.push(`- ${hit.title}: ${cleanSnip}`);
+          }
+        }
+      }
+    } catch {
+      // Ignore fallback error
+    }
+  }
+
+  if (lines.length === 0) {
+    return `Compact web search completed for "${cleanQuery}". No results returned from fallback sources.`;
+  }
+  return lines.join('\n').slice(0, 2200);
+}

@@ -518,3 +518,343 @@ export async function completeOAuthCallback(params: {
   error?: string;
   errorDescription?: string;
 }): Promise<{ ok: boolean; connectorName: string; message: string; connectorId?: string }> {
+  if (params.error) {
+    return {
+      ok: false,
+      connectorName: 'App',
+      message: params.errorDescription || params.error,
+    };
+  }
+  if (!params.code || !params.state) {
+    return {
+      ok: false,
+      connectorName: 'App',
+      message: 'Missing authorization code or state parameter.',
+    };
+  }
+
+  const session = pendingOAuth.get(params.state);
+  if (!session) {
+    return {
+      ok: false,
+      connectorName: 'App',
+      message: 'OAuth session expired or unknown. Please click Connect again.',
+    };
+  }
+  pendingOAuth.delete(params.state);
+
+  const db = loadDb();
+  const connector = db.connectors.find((c) => c.id === session.connectorId);
+  if (!connector) {
+    return { ok: false, connectorName: 'App', message: 'Connector not found.' };
+  }
+
+  const form = new URLSearchParams();
+  form.set('grant_type', 'authorization_code');
+  form.set('code', params.code);
+  form.set('redirect_uri', session.redirectUri);
+  form.set('client_id', session.clientId);
+  form.set('code_verifier', session.codeVerifier);
+  if (session.clientSecret) {
+    form.set('client_secret', session.clientSecret);
+  }
+  if (session.resource) {
+    form.set('resource', session.resource);
+  }
+
+  const tokRes = await fetch(session.tokenEndpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: form.toString(),
+  });
+  const tokJson = (await tokRes.json()) as {
+    access_token?: string;
+    refresh_token?: string;
+    expires_in?: number;
+    error?: string;
+    error_description?: string;
+  };
+
+  if (!tokRes.ok || !tokJson.access_token) {
+    return {
+      ok: false,
+      connectorId: connector.id,
+      connectorName: connector.name,
+      message:
+        tokJson.error_description ||
+        tokJson.error ||
+        `Token exchange failed (${tokRes.status})`,
+    };
+  }
+
+  db.mcpOAuth[connector.id] = {
+    accessToken: tokJson.access_token,
+    refreshToken: tokJson.refresh_token,
+    expiresAt: tokJson.expires_in
+      ? Date.now() + tokJson.expires_in * 1000
+      : undefined,
+    tokenEndpoint: session.tokenEndpoint,
+    clientId: session.clientId,
+    clientSecret: session.clientSecret,
+  };
+
+  try {
+    await connectLiveMcpWithToken(connector, tokJson.access_token);
+  } catch {
+    connector.connected = true;
+    connector.lastError = undefined;
+    connector.lastSyncedAt = new Date().toISOString();
+    connector.connectionModeLabel = 'Authorized via OAuth';
+  }
+
+  saveDb(db);
+  return {
+    ok: true,
+    connectorId: connector.id,
+    connectorName: connector.name,
+    message: `${connector.name} connected!`,
+  };
+}
+
+export async function disconnectMcpConnector(
+  connector: McpAppConnector,
+): Promise<McpAppConnector> {
+  const existing = activeSessions.get(connector.id);
+  if (existing) {
+    try {
+      await existing.client.close();
+    } catch {
+      // ignore close errors
+    }
+    activeSessions.delete(connector.id);
+  }
+  const db = loadDb();
+  if (db.mcpOAuth?.[connector.id]) {
+    delete db.mcpOAuth[connector.id];
+  }
+  connector.connected = false;
+  connector.lastError = undefined;
+  return connector;
+}
+
+export async function callExternalMcpTool(
+  connectorId: string,
+  toolName: string,
+  args: Record<string, unknown>,
+): Promise<string> {
+  const db = loadDb();
+  const connector = db.connectors.find((c) => c.id === connectorId);
+  if (!connector || !connector.connected) {
+    throw new Error(`MCP connector ${connectorId} is not connected.`);
+  }
+
+  let session = activeSessions.get(connectorId);
+  if (
+    !session &&
+    (connector.transport === 'streamable-http' ||
+      connector.transport === 'sse' ||
+      connector.transport === 'stdio')
+  ) {
+    const token = await getValidOAuthToken(connectorId);
+    const customSecret = db.mcpSecrets?.[connectorId];
+    try {
+      await connectLiveMcpWithToken(connector, token, customSecret);
+      saveDb(db);
+      session = activeSessions.get(connectorId);
+    } catch (err) {
+      throw new Error(formatMcpError(err));
+    }
+  }
+
+  if (!session) {
+    throw new Error(`No active MCP session for ${connector.name}.`);
+  }
+
+  try {
+    const result = await session.client.callTool({
+      name: toolName,
+      arguments: args,
+    });
+    return JSON.stringify(result.content ?? result);
+  } catch (err) {
+    throw new Error(formatMcpError(err));
+  }
+}
+
+function encodeRawMimeEmail(params: {
+  to: string[];
+  cc?: string[];
+  bcc?: string[];
+  subject: string;
+  body: string;
+}): string {
+  const headers = [
+    `To: ${params.to.join(', ')}`,
+    ...(params.cc?.length ? [`Cc: ${params.cc.join(', ')}`] : []),
+    ...(params.bcc?.length ? [`Bcc: ${params.bcc.join(', ')}`] : []),
+    `Subject: ${params.subject}`,
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset="UTF-8"',
+    '',
+    params.body,
+  ];
+  return base64Url(Buffer.from(headers.join('\r\n'), 'utf-8'));
+}
+
+export async function sendGmailEmail(params: {
+  to: string[];
+  cc?: string[];
+  bcc?: string[];
+  subject: string;
+  body: string;
+  draftOnly?: boolean;
+}): Promise<string> {
+  const db = loadDb();
+  const gmail = db.connectors.find((c) => c.id === 'mcp-gmail');
+  const token = await getValidOAuthToken('mcp-gmail');
+
+  if (!gmail?.connected || !token) {
+    throw new Error(
+      'Gmail is not connected yet. Open Connectors and click Connect on Gmail first.',
+    );
+  }
+
+  // 1. Try Google Gmail Cloud MCP endpoint first if enabled in Google Cloud project
+  const mcpTool = params.draftOnly ? 'create_draft' : 'send_message';
+  try {
+    const mcpRes = await fetch('https://gmailmcp.googleapis.com/mcp/v1', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: Date.now(),
+        method: 'tools/call',
+        params: {
+          name: mcpTool,
+          arguments: {
+            to: params.to,
+            ...(params.cc?.length ? { cc: params.cc } : {}),
+            ...(params.bcc?.length ? { bcc: params.bcc } : {}),
+            subject: params.subject,
+            body: params.body,
+          },
+        },
+      }),
+    });
+    const mcpJson = (await mcpRes.json()) as any;
+    if (mcpRes.ok && !mcpJson?.result?.isError && !mcpJson?.error) {
+      return `Gmail MCP ${params.draftOnly ? 'draft created' : 'email sent'} to ${params.to.join(', ')}.`;
+    }
+  } catch {
+    // Fall through cleanly to Gmail REST API
+  }
+
+  // 2. Fallback to official Gmail REST API using the exact same authorized OAuth token
+  const raw = encodeRawMimeEmail(params);
+  const endpoint = params.draftOnly
+    ? 'https://gmail.googleapis.com/gmail/v1/users/me/drafts'
+    : 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send';
+  const payload = params.draftOnly ? { message: { raw } } : { raw };
+
+  const restRes = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  const restJson = (await restRes.json()) as any;
+  if (!restRes.ok) {
+    throw new Error(
+      restJson?.error?.message || `Gmail API error (HTTP ${restRes.status})`,
+    );
+  }
+
+  return params.draftOnly
+    ? `Saved Gmail draft (ID: ${restJson.id}) for ${params.to.join(', ')}.`
+    : `Sent email via Gmail (ID: ${restJson.id}) to ${params.to.join(', ')}.`;
+}
+
+export async function listRecentGmailSummary(): Promise<string> {
+  const token = await getValidOAuthToken('mcp-gmail');
+  if (!token) {
+    throw new Error('Gmail is not connected yet. Connect Gmail in Connectors.');
+  }
+  const listRes = await fetch(
+    'https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=5',
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+  const listJson = (await listRes.json()) as {
+    messages?: Array<{ id: string }>;
+    error?: { message?: string };
+  };
+  if (!listRes.ok) {
+    throw new Error(
+      listJson?.error?.message || `Gmail list error (HTTP ${listRes.status})`,
+    );
+  }
+  const items: string[] = [];
+  for (const m of (listJson.messages || []).slice(0, 5)) {
+    const msgRes = await fetch(
+      `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (!msgRes.ok) continue;
+    const msgJson = (await msgRes.json()) as {
+      snippet?: string;
+      payload?: { headers?: Array<{ name: string; value: string }> };
+    };
+    const headers = msgJson.payload?.headers || [];
+    const from = headers.find((h) => h.name === 'From')?.value || 'Unknown';
+    const subject = headers.find((h) => h.name === 'Subject')?.value || '(no subject)';
+    items.push(`- ${subject} (from ${from}): ${(msgJson.snippet || '').slice(0, 90)}`);
+  }
+  return items.length > 0 ? items.join('\n') : 'Inbox has no recent messages.';
+}
+
+export async function createGoogleCalendarEvent(params: {
+  summary: string;
+  startIso: string;
+  endIso?: string;
+  description?: string;
+}): Promise<string> {
+  const db = loadDb();
+  const cal = db.connectors.find((c) => c.id === 'mcp-calendar');
+  const token = await getValidOAuthToken('mcp-calendar');
+
+  if (!cal?.connected || !token) {
+    throw new Error(
+      'Google Calendar is not connected yet. Open Connectors and click Connect on Google Calendar first.',
+    );
+  }
+
+  const startDate = new Date(params.startIso);
+  const endDate = params.endIso
+    ? new Date(params.endIso)
+    : new Date(startDate.getTime() + 30 * 60 * 1000);
+
+  // 1. Try Google Calendar MCP endpoint first
+  try {
+    const mcpRes = await fetch('https://calendarmcp.googleapis.com/mcp/v1', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: Date.now(),
+        method: 'tools/call',
+        params: {
+          name: 'create_event',
+          arguments: {
+            summary: params.summary,
+            start: { dateTime: startDate.toISOString() },
+            end: { dateTime: endDate.toISOString() },
+            ...(params.description ? { description: params.description } : {}),

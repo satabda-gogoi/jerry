@@ -143,3 +143,138 @@ export const api = {
   addCustomProvider: (payload: {
     name: string;
     baseUrl: string;
+    modelId: string;
+    apiKey?: string;
+    isOpenSource?: boolean;
+  }) =>
+    request<JerryBootstrapState>('/api/providers/custom', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  detectOllama: (baseUrl?: string) =>
+    request<{ ok: boolean; count?: number; error?: string; state: JerryBootstrapState }>(
+      '/api/providers/ollama/detect',
+      {
+        method: 'POST',
+        body: JSON.stringify({ baseUrl }),
+      },
+    ),
+
+  createTask: (payload: Partial<ScheduledTask>) =>
+    request<{ task: ScheduledTask; state: JerryBootstrapState }>('/api/tasks', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  runTaskNow: (id: string) =>
+    request<{ task: ScheduledTask; state: JerryBootstrapState }>(
+      `/api/tasks/${id}/run`,
+      { method: 'POST' },
+    ),
+
+  toggleTask: (id: string) =>
+    request<{ task: ScheduledTask; state: JerryBootstrapState }>(
+      `/api/tasks/${id}/toggle`,
+      { method: 'POST' },
+    ),
+
+  deleteTask: (id: string) =>
+    request<JerryBootstrapState>(`/api/tasks/${id}`, { method: 'DELETE' }),
+
+  createAgent: (payload: {
+    mode: 'command' | 'code';
+    name?: string;
+    emoji?: string;
+    tagline?: string;
+    codeHandler?: string;
+    commandPrompt?: string;
+  }) =>
+    request<{ state: JerryBootstrapState }>('/api/agents', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteAgent: (id: string) =>
+    request<JerryBootstrapState>(`/api/agents/${id}`, { method: 'DELETE' }),
+
+  quickArtifact: (payload: {
+    kind: 'docx' | 'xlsx';
+    title: string;
+    content: string;
+  }) =>
+    request<{ state: JerryBootstrapState }>('/api/artifacts/quick', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateTokenSettings: (payload: Partial<TokenSaverSettings>) =>
+    request<JerryBootstrapState>('/api/token-settings', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  saveMemory: (payload: { key: string; value: string; category: MemoryCategory }) =>
+    request<{ state: JerryBootstrapState }>('/api/memories', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteMemory: (id: string) =>
+    request<JerryBootstrapState>(`/api/memories/${id}`, { method: 'DELETE' }),
+
+  searchMemory: (query: string) =>
+    request<{
+      matches: Array<{
+        kind: 'memory' | 'message' | 'task' | 'artifact';
+        title: string;
+        snippet: string;
+        timestamp: string;
+      }>;
+    }>('/api/memories/search', {
+      method: 'POST',
+      body: JSON.stringify({ query }),
+    }),
+
+  clearRollingSummary: () =>
+    request<JerryBootstrapState>('/api/memories/clear-summary', {
+      method: 'POST',
+    }),
+
+  deleteArtifact: (id: string) =>
+    request<JerryBootstrapState>(`/api/artifacts/${id}`, { method: 'DELETE' }),
+
+  createProfile: (payload: { name: string; password?: string }) =>
+    request<JerryBootstrapState>('/api/profiles', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  switchProfile: (id: string, password?: string) =>
+    request<JerryBootstrapState>(`/api/profiles/${id}/switch`, {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
+
+  unlockProfile: (password: string) =>
+    request<JerryBootstrapState>('/api/profiles/unlock', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
+
+  lockProfile: () =>
+    request<JerryBootstrapState>('/api/profiles/lock', { method: 'POST' }),
+
+  updateProfile: (payload: {
+    name?: string;
+    password?: string;
+    removePassword?: boolean;
+  }) =>
+    request<JerryBootstrapState>('/api/profiles/update', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteProfile: (id: string) =>
+    request<JerryBootstrapState>(`/api/profiles/${id}`, { method: 'DELETE' }),
+};

@@ -648,3 +648,384 @@ app.post('/api/tasks/:id/toggle', (req, res) => {
   const task = db.tasks.find((t) => t.id === req.params.id);
   if (!task) {
     res.status(404).json({ error: 'Task not found' });
+    return;
+  }
+  task.enabled = !task.enabled;
+  task.status = task.enabled ? 'scheduled' : 'paused';
+  saveDb(db);
+  syncSchedulerJobs();
+  res.json({ task, state: toBootstrapState(db) });
+});
+
+app.delete('/api/tasks/:id', (req, res) => {
+  const db = loadDb();
+  db.tasks = db.tasks.filter((t) => t.id !== req.params.id);
+  saveDb(db);
+  syncSchedulerJobs();
+  res.json(toBootstrapState(db));
+});
+
+app.post('/api/agents', async (req, res) => {
+  const { mode, name, emoji, tagline, systemPrompt, codeHandler, commandPrompt } =
+    req.body as {
+      mode: 'command' | 'code';
+      name?: string;
+      emoji?: string;
+      tagline?: string;
+      systemPrompt?: string;
+      codeHandler?: string;
+      commandPrompt?: string;
+    };
+
+  const db = loadDb();
+
+  if (mode === 'code') {
+    if (!name || !codeHandler) {
+      res.status(400).json({ error: 'Agent name and JS code handler are required.' });
+      return;
+    }
+    // Quick syntax validation
+    try {
+      runUserCodeAgent(codeHandler, 'test');
+    } catch (err) {
+      res.status(400).json({
+        error: `Code validation error: ${err instanceof Error ? err.message : String(err)}`,
+      });
+      return;
+    }
+    const agent: CustomAgent = {
+      id: `agent-${Date.now()}`,
+      name: name.trim(),
+      emoji: emoji || 'code',
+      tagline: tagline?.trim() || 'Zero-token custom JS agent',
+      kind: 'code',
+      preferredTier: 'lite',
+      systemPrompt: 'Custom JS code agent',
+      codeHandler,
+      allowedTools: [],
+      createdAt: new Date().toISOString(),
+      runsCount: 0,
+    };
+    db.agents.push(agent);
+    saveDb(db);
+    res.json({ agent, state: toBootstrapState(db) });
+    return;
+  }
+
+  // Command mode: compile natural language command into a custom agent!
+  const command = (commandPrompt || '').trim();
+  if (!command) {
+    res.status(400).json({ error: 'Please describe the agent you want to create.' });
+    return;
+  }
+
+  let derivedName = name?.trim() || 'CustomHelper';
+  let derivedTagline = command.slice(0, 56);
+  let derivedEmoji = emoji || 'sparkles';
+  let derivedPrompt = `You are a specialized Jerry agent. ${command}. Be concise to save tokens.`;
+
+  // Try compact Gemini generation if available
+  const geminiKey = db.secrets.gemini;
+  if (geminiKey) {
+    try {
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(
+          geminiKey,
+        )}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: `Turn this user request into a compact JSON object {"name":"2-word name","icon":"one of: sparkles, calendar, file-text, leaf, bot, code","tagline":"short 5-word tagline","systemPrompt":"concise system instruction"}:\n"${command}"`,
+                  },
+                ],
+              },
+            ],
+            generationConfig: {
+              responseMimeType: 'application/json',
+              maxOutputTokens: 200,
+            },
+          }),
+        },
+      );
+      if (resp.ok) {
+        const json = (await resp.json()) as any;
+        const txt = json?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+        const parsed = JSON.parse(txt);
+        if (parsed.name) derivedName = parsed.name;
+        if (parsed.icon) derivedEmoji = parsed.icon;
+        if (parsed.tagline) derivedTagline = parsed.tagline;
+        if (parsed.systemPrompt) derivedPrompt = parsed.systemPrompt;
+        db.tokenStats.totalPromptTokens += json?.usageMetadata?.promptTokenCount || 0;
+        db.tokenStats.totalCompletionTokens +=
+          json?.usageMetadata?.candidatesTokenCount || 0;
+      }
+    } catch {
+      // Fallback gracefully
+    }
+  }
+
+  const agent: CustomAgent = {
+    id: `agent-${Date.now()}`,
+    name: derivedName,
+    emoji: derivedEmoji,
+    tagline: derivedTagline,
+    kind: 'command',
+    preferredTier: 'lite',
+    systemPrompt: derivedPrompt,
+    allowedTools: ['schedule_task', 'create_word_doc', 'create_excel_sheet', 'web_search'],
+    createdAt: new Date().toISOString(),
+    runsCount: 0,
+  };
+  db.agents.push(agent);
+  saveDb(db);
+  res.json({ agent, state: toBootstrapState(db) });
+});
+
+app.delete('/api/agents/:id', (req, res) => {
+  const db = loadDb();
+  db.agents = db.agents.filter((a) => a.id !== req.params.id || a.kind === 'builtin');
+  saveDb(db);
+  res.json(toBootstrapState(db));
+});
+
+app.post('/api/artifacts/quick', async (req, res) => {
+  try {
+    const { kind, title, content } = req.body as {
+      kind: 'docx' | 'xlsx';
+      title: string;
+      content: string;
+    };
+    const db = loadDb();
+    let artifact;
+
+    if (kind === 'docx') {
+      artifact = await generateWordDoc({
+        title: title || 'Jerry Google Doc',
+        sections: [{ heading: 'Overview', body: content || 'Drafted in Jerry Studio.' }],
+      });
+    } else {
+      const lines = (content || 'Item,Value\nLaunch Tasks,100')
+        .split(/\r?\n/)
+        .map((l) => l.split(',').map((c) => c.trim()))
+        .filter((r) => r.length > 0 && r[0]);
+      const headers = lines[0] || ['Item', 'Notes'];
+      const rows = lines.slice(1);
+      artifact = await generateExcelSheet({
+        title: title || 'Jerry Google Sheet',
+        headers,
+        rows: rows.length > 0 ? rows : [['Row 1', 'Ready']],
+      });
+    }
+
+    db.artifacts.unshift(artifact);
+    // Direct studio creation spends 0 LLM tokens!
+    db.tokenStats.totalTokensSaved += 350;
+    db.tokenStats.deterministicRuns += 1;
+    db.tokenStats.estimatedUsdSaved += 0.0004;
+    saveDb(db);
+    res.json({ artifact, state: toBootstrapState(db) });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to create file',
+    });
+  }
+});
+
+  app.get('/api/artifacts/:id/download', (req, res) => {
+    const db = loadDb();
+    const artifact = db.artifacts.find((a) => a.id === req.params.id);
+    if (!artifact) {
+      res.status(404).json({ error: 'Artifact not found' });
+      return;
+    }
+    const filePath = path.join(getOutputsDir(), artifact.fileName);
+    if (!fs.existsSync(filePath)) {
+      res.status(404).json({ error: 'File missing from disk' });
+      return;
+    }
+    res.download(filePath, artifact.fileName);
+  });
+
+  app.post('/api/token-settings', (req, res) => {
+    const db = loadDb();
+    db.tokenSettings = { ...db.tokenSettings, ...req.body };
+    saveDb(db);
+    res.json(toBootstrapState(db));
+  });
+
+  app.post('/api/memories', (req, res) => {
+    const { key, value, category } = req.body as {
+      key?: string;
+      value?: string;
+      category?: MemoryCategory;
+    };
+    if (!key?.trim() || !value?.trim()) {
+      res.status(400).json({ error: 'Memory key and value are required.' });
+      return;
+    }
+    const item = upsertMemory({
+      key: key.trim(),
+      value: value.trim(),
+      category: category || 'fact',
+      source: 'user',
+    });
+    res.json({ memory: item, state: toBootstrapState(loadDb()) });
+  });
+
+  app.delete('/api/memories/:id', (req, res) => {
+    const db = loadDb();
+    db.memories = (db.memories || []).filter((m) => m.id !== req.params.id);
+    saveDb(db);
+    res.json(toBootstrapState(db));
+  });
+
+  app.post('/api/memories/search', (req, res) => {
+    const { query } = req.body as { query?: string };
+    const matches = searchPastInteractions(query || '');
+    res.json({ matches });
+  });
+
+  app.post('/api/memories/clear-summary', (_req, res) => {
+    const db = loadDb();
+    const chat = getActiveChat(db);
+    chat.rollingSummary = '';
+    saveDb(db);
+    res.json(toBootstrapState(db));
+  });
+
+  app.delete('/api/artifacts/:id', (req, res) => {
+    const db = loadDb();
+    const art = db.artifacts.find((a) => a.id === req.params.id);
+    if (art) {
+      const p = path.join(getOutputsDir(), art.fileName);
+      if (fs.existsSync(p)) {
+        try {
+          fs.unlinkSync(p);
+        } catch {
+          // ignore
+        }
+      }
+      db.artifacts = db.artifacts.filter((a) => a.id !== req.params.id);
+      saveDb(db);
+    }
+    res.json(toBootstrapState(db));
+  });
+
+  app.post('/api/profiles', (req, res) => {
+    const { name, password } = req.body as { name?: string; password?: string };
+    if (!name || !name.trim()) {
+      res.status(400).json({ error: 'Profile name is required.' });
+      return;
+    }
+    createProfile({ name: name.trim(), password });
+    res.json(toBootstrapState(loadDb()));
+  });
+
+  app.post('/api/profiles/:id/switch', (req, res) => {
+    const { password } = (req.body || {}) as { password?: string };
+    const result = switchProfile(req.params.id, password);
+    if (!result.ok) {
+      res.status(401).json({ error: result.error || 'Cannot switch profile.' });
+      return;
+    }
+    res.json(toBootstrapState(loadDb()));
+  });
+
+  app.post('/api/profiles/unlock', (req, res) => {
+    const { password } = (req.body || {}) as { password?: string };
+    const result = unlockActiveProfile(password || '');
+    if (!result.ok) {
+      res.status(401).json({ error: result.error || 'Incorrect password.' });
+      return;
+    }
+    res.json(toBootstrapState(loadDb()));
+  });
+
+  app.post('/api/profiles/lock', (_req, res) => {
+    lockActiveProfile();
+    res.json(toBootstrapState(loadDb()));
+  });
+
+  app.post('/api/profiles/update', (req, res) => {
+    const { name, password, removePassword } = req.body as {
+      name?: string;
+      password?: string;
+      removePassword?: boolean;
+    };
+    updateActiveProfile({ name, password, removePassword });
+    res.json(toBootstrapState(loadDb()));
+  });
+
+  app.delete('/api/profiles/:id', (req, res) => {
+    deleteProfile(req.params.id);
+    res.json(toBootstrapState(loadDb()));
+  });
+
+  // Serve built frontend in production / Electron
+  const distDir = options?.distDir || path.resolve(process.cwd(), 'dist');
+  if (fs.existsSync(distDir)) {
+    app.use(express.static(distDir));
+    app.get('/{*splat}', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  return app;
+}
+
+export async function startJerryServer(options?: {
+  port?: number;
+  distDir?: string;
+  dataDir?: string;
+  envPath?: string;
+  onOAuthComplete?: (payload: {
+    ok: boolean;
+    connectorId?: string;
+    message: string;
+  }) => void;
+}): Promise<{ server: Server; port: number; stop: () => Promise<void> }> {
+  if (options?.envPath && fs.existsSync(options.envPath)) {
+    dotenv.config({ path: options.envPath, override: false });
+  } else if (process.env.JERRY_PACKAGED !== '1') {
+    dotenv.config({ path: '.env.local', override: false });
+    dotenv.config({ override: false });
+  }
+  if (options?.dataDir) {
+    process.env.JERRY_DATA_DIR = options.dataDir;
+  }
+  const port = options?.port ?? Number(process.env.PORT || 4310);
+  process.env.PORT = String(port);
+
+  const app = createJerryApp({
+    distDir: options?.distDir,
+    onOAuthComplete: options?.onOAuthComplete,
+  });
+
+  return new Promise((resolve, reject) => {
+    const server = app.listen(port, () => {
+      loadDb();
+      syncSchedulerJobs();
+      console.log(`Jerry API running at http://localhost:${port}`);
+      resolve({
+        server,
+        port,
+        stop: () =>
+          new Promise<void>((res) => {
+            stopSchedulerJobs();
+            server.close(() => res());
+          }),
+      });
+    });
+    server.on('error', reject);
+  });
+}
+
+if (process.env.JERRY_EMBEDDED !== '1') {
+  void startJerryServer();
+}

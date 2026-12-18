@@ -268,3 +268,198 @@ export const ChatView: React.FC<ChatViewProps> = ({ state, onStateChange }) => {
                     </span>
                     {selectedProviderId === p.id && (
                       <Check className="w-3.5 h-3.5 text-[#3E7A52] shrink-0" />
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button
+            onClick={handleClear}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#F5EFE6] hover:bg-[#ECE3D5] px-3 py-1.5 text-xs font-medium text-[#5A544D] transition"
+            title="Clear current chat messages"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset
+          </button>
+        </div>
+      </div>
+
+      {/* Messages (hidden modern scrollbar) */}
+      <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar py-5 space-y-4 pr-1">
+        {state.messages.map((msg) => (
+          <div
+            key={msg.id}
+            className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+          >
+            <div
+              className={`max-w-[85%] rounded-3xl px-5 py-3.5 text-sm leading-relaxed ${
+                msg.role === 'user'
+                  ? 'bg-[#24211D] text-[#FAF7F2] rounded-br-lg'
+                  : 'muse-card text-[#24211D] rounded-bl-lg'
+              }`}
+            >
+              {msg.role === 'user' ? (
+                <div className="whitespace-pre-wrap">{msg.content}</div>
+              ) : (
+                <MarkdownMessage content={msg.content} />
+              )}
+
+              {msg.toolCalls && msg.toolCalls.length > 0 && (
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {msg.toolCalls.map((tc, i) => (
+                    <span
+                      key={i}
+                      className="inline-flex items-center gap-1 rounded-full bg-[#F5EFE6] border border-[#E7DFD3] px-2.5 py-1 text-[11px] font-medium text-[#5A544D]"
+                    >
+                      <Wrench className="w-3 h-3 text-[#E98365]" />
+                      {tc.tool}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {msg.artifacts && msg.artifacts.length > 0 && (
+                <div className="mt-3 space-y-2">
+                  {msg.artifacts.map((art) => (
+                    <div
+                      key={art.id}
+                      className="flex items-center justify-between gap-3 rounded-2xl bg-[#EEF7F0] border border-[#CBE7D3] px-3.5 py-2.5"
+                    >
+                      <div>
+                        <div className="text-xs font-semibold text-[#24211D]">
+                          {art.title}
+                        </div>
+                        <div className="text-[11px] text-[#56765F]">
+                          {art.previewSummary}
+                        </div>
+                      </div>
+                      <a
+                        href={`/api/artifacts/${art.id}/download`}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-[#24211D] text-white px-3 py-1.5 text-xs font-medium hover:bg-[#3A352F] transition"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        .{art.kind}
+                      </a>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {msg.scheduledTask && (
+                <div className="mt-3 flex items-center gap-2 rounded-2xl bg-[#FDF4E2] border border-[#F3DBAC] px-3.5 py-2 text-xs text-[#6B5322]">
+                  <CalendarCheck className="w-4 h-4 text-[#D69E36] shrink-0" />
+                  <span>
+                    Scheduled <strong>{msg.scheduledTask.title}</strong> (
+                    {msg.scheduledTask.category})
+                  </span>
+                </div>
+              )}
+
+              {msg.metrics && (
+                <div className="mt-3 pt-2.5 border-t border-[#EFE8DC] flex flex-wrap items-center gap-2 text-[11px] text-[#6B655D]">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#EEF7F0] text-[#3E7A52] px-2 py-0.5 font-medium">
+                    <Leaf className="w-3 h-3" />
+                    Saved {msg.metrics.tokensSaved} tokens
+                  </span>
+                  <span>
+                    Used {msg.metrics.promptTokens + msg.metrics.completionTokens} tok
+                  </span>
+                  <span>• {msg.metrics.modelUsed}</span>
+                  {msg.metrics.cacheHit && (
+                    <span className="rounded-full bg-[#FBE3B5]/70 px-2 py-0.5 text-[#785719] font-medium">
+                      Cache Hit
+                    </span>
+                  )}
+                  {msg.metrics.toolsSkipped > 0 && (
+                    <span>
+                      • {msg.metrics.toolsSkipped} MCP schemas pruned
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        ))}
+
+        {showOptimistic && pendingPrompt && (
+          <div className="flex justify-end">
+            <div className="max-w-[85%] rounded-3xl px-5 py-3.5 text-sm leading-relaxed bg-[#24211D] text-[#FAF7F2] rounded-br-lg whitespace-pre-wrap">
+              {pendingPrompt.text}
+            </div>
+          </div>
+        )}
+
+        {loading && (
+          <div className="flex justify-start">
+            <div className="muse-card rounded-3xl rounded-bl-lg px-5 py-3 text-sm text-[#6B655D] flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-[#E98365] animate-pulse" />
+              Jerry is working with pruned tokens…
+            </div>
+          </div>
+        )}
+        <div ref={bottomRef} />
+      </div>
+
+      {error && (
+        <div className="mb-3 rounded-2xl bg-[#FDECE8] border border-[#F5C2B6] px-4 py-2.5 text-xs text-[#9E3D26]">
+          {error}
+        </div>
+      )}
+
+      {!state.providers.some((p) => p.hasApiKey) && (
+        <div className="mb-3 rounded-2xl bg-[#FAF6EF] border border-[#E7DFD3] px-4 py-2.5 text-xs text-[#5A544D] flex items-center gap-2">
+          <Cpu className="w-4 h-4 text-[#E98365] shrink-0" />
+          <span>
+            First-time setup: Add your Gemini, OpenAI, or Claude API key in <strong>LLM Vault</strong> (stored encrypted on your device), or connect a local Ollama model.
+          </span>
+        </div>
+      )}
+
+      {/* Quick Prompts */}
+      <div className="flex flex-wrap gap-2 pb-3">
+        {QUICK_PROMPTS.map((q) => (
+          <button
+            key={q}
+            onClick={() => handleSend(q)}
+            className="text-left rounded-full bg-white hover:bg-[#F5EFE6] border border-[#E7DFD3] px-3.5 py-1.5 text-xs text-[#5A544D] transition"
+          >
+            {q}
+          </button>
+        ))}
+      </div>
+
+      {/* Composer */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void handleSend();
+        }}
+        className="muse-card rounded-3xl p-2 flex items-end gap-2"
+      >
+        <textarea
+          rows={2}
+          value={prompt}
+          onChange={(e) => setPrompt(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              void handleSend();
+            }
+          }}
+          placeholder="Tell Jerry what to schedule or create (e.g. “Make a Google Sheet tracker” or “Schedule a Gmail reminder”)…"
+          className="flex-1 resize-none bg-transparent px-3 py-2 text-sm text-[#24211D] placeholder:text-[#9A9185] focus:outline-none"
+        />
+        <button
+          type="submit"
+          disabled={loading || !prompt.trim()}
+          className="h-10 w-10 rounded-full bg-[#24211D] hover:bg-[#3A352F] disabled:opacity-40 text-white flex items-center justify-center transition shrink-0"
+          title="Send to Jerry"
+        >
+          <ArrowUp className="w-4 h-4" />
+        </button>
+      </form>
+    </div>
+  );
+};

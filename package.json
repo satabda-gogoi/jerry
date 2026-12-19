@@ -1,14 +1,64 @@
 {
   "name": "jerry-agentic-platform",
   "version": "0.1.0",
-  "description": "Jerry — Open-source agentic platform.",
+  "author": "Jerry Contributors",
+  "private": false,
+  "license": "MIT",
+  "description": "Jerry — Open-source desktop AI agent for scheduling, docs/sheets, memory, and MCP app integrations.",
   "type": "module",
+  "main": "electron/dist/main.js",
   "scripts": {
     "dev": "concurrently -n API,WEB -c cyan,magenta \"npm run dev:server\" \"npm run dev:web\"",
     "dev:server": "tsx watch server/index.ts",
     "dev:web": "vite",
-    "build": "vite build && tsc -p tsconfig.server.json",
-    "start": "node server/dist/server/index.js"
+    "build": "vite build && tsc -p tsconfig.server.json && tsc -p tsconfig.electron.json",
+    "start": "node server/dist/server/index.js",
+    "desktop": "npm run build && electron .",
+    "desktop:pack": "npm run build && electron-builder --dir",
+    "desktop:installer": "npm run build && electron-builder --win nsis",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit"
+  },
+  "build": {
+    "appId": "org.jerry.agenticstudio",
+    "productName": "Jerry",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "server/dist/**/*",
+      "electron/dist/**/*",
+      "electron/preload.cjs",
+      "public/logos/**/*",
+      "build/**/*",
+      "package.json",
+      "!.env*",
+      "!data/**"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "Jerry-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Jerry",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "include": "build/installer.nsh",
+      "deleteAppDataOnUninstall": false
+    }
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.1",

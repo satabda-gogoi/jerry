@@ -258,3 +258,224 @@ export function App() {
             </div>
           </div>
 
+          {/* Navigation */}
+          <nav className="space-y-1">
+            {navItems.map((item) => {
+              const active = tab === item.key;
+
+              if (item.key === 'chat') {
+                return (
+                  <div
+                    key={item.key}
+                    onMouseEnter={() => setStudioHovered(true)}
+                    onMouseLeave={() => setStudioHovered(false)}
+                    className="rounded-2xl transition-all duration-200"
+                  >
+                    <button
+                      onClick={() => setTab('chat')}
+                      className={`w-full flex items-center justify-between rounded-2xl px-3.5 py-2.5 text-sm font-medium transition ${
+                        active
+                          ? 'bg-[#FFFFFF] text-[#24211D] shadow-sm border border-[#E7DFD3]'
+                          : 'text-[#5A544D] hover:bg-[#EFE7DA]/70'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <span className={active ? 'text-[#E98365]' : 'text-[#7D756A]'}>
+                          {item.icon}
+                        </span>
+                        {item.label}
+                      </span>
+                      <span className="flex items-center gap-1.5">
+                        <span className="rounded-full bg-[#FAF7F2] border border-[#E2D9CB] px-2 py-0.5 text-[11px] text-[#6B655D]">
+                          {state.chats.length}
+                        </span>
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 text-[#8B8175] transition-transform duration-200 ${
+                            studioHovered ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </span>
+                    </button>
+
+                    {/* In-flow hover dropdown: expands and pushes sidebar items down only while hovering */}
+                    <div
+                      className={`overflow-hidden transition-all duration-200 ease-out ${
+                        studioHovered
+                          ? 'max-h-64 opacity-100 mt-1.5 mb-1'
+                          : 'max-h-0 opacity-0 mt-0 mb-0'
+                      }`}
+                    >
+                      <div className="rounded-2xl bg-[#FFFDF9] border border-[#E7DFD3] p-2 space-y-1 shadow-xs">
+                        <button
+                          onClick={async () => {
+                            const res = await api.createChat();
+                            setState(res.state);
+                            setTab('chat');
+                          }}
+                          className="w-full flex items-center gap-2 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-[#24211D] bg-[#F5EFE6] hover:bg-[#ECE2D3] transition"
+                        >
+                          <Plus className="w-3.5 h-3.5 text-[#E98365]" />
+                          New Chat
+                        </button>
+
+                        <div className="max-h-44 overflow-y-auto no-scrollbar space-y-0.5 pr-0.5">
+                          {state.chats.map((chat) => {
+                            const isCurrent = chat.id === state.activeChatId;
+                            return (
+                              <div
+                                key={chat.id}
+                                className={`group flex items-center justify-between gap-1 rounded-xl px-2 py-1.5 text-xs transition cursor-pointer ${
+                                  isCurrent
+                                    ? 'bg-[#24211D] text-white'
+                                    : 'text-[#5A544D] hover:bg-[#FAF7F2]'
+                                }`}
+                                onClick={async () => {
+                                  const next = await api.selectChat(chat.id);
+                                  setState(next);
+                                  setTab('chat');
+                                }}
+                              >
+                                <span className="flex items-center gap-1.5 min-w-0">
+                                  <MessageSquare className="w-3 h-3 shrink-0 opacity-75" />
+                                  <span className="truncate">{chat.title}</span>
+                                </span>
+                                <button
+                                  onClick={async (e) => {
+                                    e.stopPropagation();
+                                    const next = await api.deleteChat(chat.id);
+                                    setState(next);
+                                  }}
+                                  className={`opacity-0 group-hover:opacity-100 p-0.5 rounded transition ${
+                                    isCurrent
+                                      ? 'hover:bg-white/20 text-white'
+                                      : 'hover:bg-[#FDECE8] text-[#9E3D26]'
+                                  }`}
+                                  title="Delete chat"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+
+              return (
+                <button
+                  key={item.key}
+                  onClick={() => setTab(item.key)}
+                  className={`w-full flex items-center justify-between rounded-2xl px-3.5 py-2.5 text-sm font-medium transition ${
+                    active
+                      ? 'bg-[#FFFFFF] text-[#24211D] shadow-sm border border-[#E7DFD3]'
+                      : 'text-[#5A544D] hover:bg-[#EFE7DA]/70'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <span className={active ? 'text-[#E98365]' : 'text-[#7D756A]'}>
+                      {item.icon}
+                    </span>
+                    {item.label}
+                  </span>
+                  {item.badge !== undefined && (
+                    <span className="rounded-full bg-[#FAF7F2] border border-[#E2D9CB] px-2 py-0.5 text-[11px] text-[#6B655D]">
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Profile & Settings Footer Card */}
+        <div
+          className={`muse-card rounded-3xl p-3.5 flex items-center justify-between gap-2 transition ${
+            tab === 'settings' ? 'ring-2 ring-[#24211D]/15' : ''
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setTab('settings')}
+            className="flex items-center gap-2.5 min-w-0 text-left flex-1 rounded-2xl hover:bg-[#FAF7F2] p-1 transition"
+          >
+            <div
+              className="w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold text-[#24211D] border border-[#E2D9CB] shrink-0"
+              style={{ backgroundColor: state.activeProfile.avatarColor }}
+            >
+              {state.activeProfile.name.slice(0, 2).toUpperCase()}
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#24211D] truncate">
+                <span className="truncate">{state.activeProfile.name}</span>
+                {state.activeProfile.hasPassword && (
+                  <Lock className="w-3 h-3 text-[#7D756A] shrink-0" />
+                )}
+              </div>
+              <div className="text-[11px] text-[#7D756A]">
+                {state.profiles.length} profile{state.profiles.length === 1 ? '' : 's'}
+              </div>
+            </div>
+          </button>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {state.activeProfile.hasPassword && (
+              <button
+                type="button"
+                onClick={async () => setState(await api.lockProfile())}
+                className="p-2 rounded-full bg-[#F5EFE6] hover:bg-[#EAE2D6] text-[#5A544D] transition"
+                title="Lock profile"
+              >
+                <Lock className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setTab('settings')}
+              className={`p-2 rounded-full transition ${
+                tab === 'settings'
+                  ? 'bg-[#24211D] text-white'
+                  : 'bg-[#F5EFE6] hover:bg-[#EAE2D6] text-[#24211D]'
+              }`}
+              title="Settings & Profiles"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Canvas (independent scroll, hidden scrollbar) */}
+      <main className="flex-1 min-h-0 h-full p-5 md:p-8 overflow-y-auto no-scrollbar">
+        {tab === 'chat' && <ChatView state={state} onStateChange={setState} />}
+        {tab === 'apps' && <McpAppsView state={state} onStateChange={setState} />}
+        {tab === 'scheduler' && (
+          <SchedulerView state={state} onStateChange={setState} />
+        )}
+        {tab === 'files' && (
+          <StudioFilesView state={state} onStateChange={setState} />
+        )}
+        {tab === 'memory' && (
+          <MemoryView state={state} onStateChange={setState} />
+        )}
+        {tab === 'agents' && (
+          <AgentsCodeView state={state} onStateChange={setState} />
+        )}
+        {tab === 'vault' && <LlmVaultView state={state} onStateChange={setState} />}
+        {tab === 'settings' && (
+          <SettingsView
+            state={state}
+            onStateChange={setState}
+            theme={theme}
+            onThemeChange={handleThemeChange}
+          />
+        )}
+      </main>
+    </div>
+  );
+}
+
+export default App;

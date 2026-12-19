@@ -253,3 +253,177 @@ function loadAppIcon(kind: 'window' | 'tray'): Electron.NativeImage {
 
 function createMainWindow(icon: Electron.NativeImage): void {
   const appRoot = app.getAppPath();
+  mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 840,
+    minWidth: 960,
+    minHeight: 680,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#161412' : '#FAF7F2',
+    title: 'Jerry — Starting',
+    icon,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(appRoot, 'electron', 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  const targetUrl = isDev
+    ? 'http://localhost:5173'
+    : `http://localhost:${activePort}`;
+
+  mainWindow.webContents.on('did-finish-load', () => {
+    console.log('WIN_EVENT: did-finish-load title=', mainWindow?.webContents.getTitle());
+  });
+
+  mainWindow.webContents.on('page-title-updated', (_e, title) => {
+    console.log('WIN_EVENT: page-title-updated =', title);
+  });
+
+  mainWindow.webContents.on('did-fail-load', (_e, code, desc, url) => {
+    console.error('WIN_EVENT: did-fail-load', code, desc, url);
+    setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        void mainWindow.loadURL(targetUrl);
+      }
+    }, 600);
+  });
+
+  mainWindow.webContents.on('render-process-gone', (_e, details) => {
+    console.error('WIN_EVENT: render-process-gone', details);
+    setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        void mainWindow.loadURL(targetUrl);
+      }
+    }, 400);
+  });
+
+  app.on('child-process-gone', (_event, details) => {
+    console.error('WIN_EVENT: child-process-gone', details.type, details.reason, details.exitCode);
+    setTimeout(() => {
+      if (
+        mainWindow &&
+        !mainWindow.isDestroyed() &&
+        mainWindow.webContents.getTitle() === 'Jerry — Starting'
+      ) {
+        void mainWindow.loadURL(targetUrl);
+      }
+    }, 600);
+  });
+
+  void mainWindow.loadURL(targetUrl);
+
+  // Watchdog: retry loading if Chromium's NetworkService restarted during first paint
+  let retries = 0;
+  const loadWatchdog = setInterval(() => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      clearInterval(loadWatchdog);
+      return;
+    }
+    if (mainWindow.webContents.getTitle() !== 'Jerry — Starting') {
+      clearInterval(loadWatchdog);
+      return;
+    }
+    retries += 1;
+    if (retries >= 8) {
+      clearInterval(loadWatchdog);
+      return;
+    }
+    void mainWindow.loadURL(targetUrl);
+  }, 2000);
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+
+  mainWindow.on('close', (ev) => {
+    if (!isQuitting) {
+      ev.preventDefault();
+      mainWindow?.hide();
+    }
+  });
+}
+
+function createTray(icon: Electron.NativeImage): void {
+  tray = new Tray(icon);
+  tray.setToolTip('Jerry');
+  const menu = Menu.buildFromTemplate([
+    {
+      label: 'Open Jerry',
+      click: () => {
+        mainWindow?.show();
+        mainWindow?.focus();
+      },
+    },
+    {
+      label: 'Reload UI',
+      click: () => {
+        mainWindow?.webContents.reloadIgnoringCache();
+      },
+    },
+    {
+      label: 'Background Scheduler Active',
+      enabled: false,
+    },
+    { type: 'separator' },
+    {
+      label: 'Quit Jerry',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+  tray.on('double-click', () => {
+    mainWindow?.show();
+    mainWindow?.focus();
+  });
+}
+
+ipcMain.handle('jerry:set-theme', (_event, mode: 'system' | 'light' | 'dark') => {
+  if (mode === 'system' || mode === 'light' || mode === 'dark') {
+    nativeTheme.themeSource = mode;
+  }
+  return { ok: true };
+});
+
+ipcMain.handle('jerry:open-oauth', async (_event, authUrl: string) => {
+  // Open OAuth in the system default browser so existing Notion/Google sessions
+  // work seamlessly and comply with Google's external-browser OAuth policy.
+  await shell.openExternal(authUrl);
+  return { opened: true };
+});
+
+if (gotLock) {
+  app.whenReady().then(async () => {
+    try {
+      activePort = await bootServer();
+      const windowIcon = loadAppIcon('window');
+      const trayIcon = loadAppIcon('tray');
+      createMainWindow(windowIcon);
+      createTray(trayIcon);
+    } catch (err) {
+      console.error('Failed to start Jerry Desktop:', err);
+      app.quit();
+    }
+  });
+}
+
+app.on('before-quit', async () => {
+  isQuitting = true;
+  if (serverStop) {
+    await serverStop();
+    serverStop = null;
+  }
+});
+
+app.on('window-all-closed', () => {
+  // Keep running in tray so background scheduler continues executing
+});
+
+app.on('activate', () => {
+  mainWindow?.show();
+});

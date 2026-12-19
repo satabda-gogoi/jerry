@@ -20,6 +20,104 @@
     background-color: #faf7f2;
     color: #24211d;
     transition: background-color 150ms ease, color 150ms ease;
+  }
+}
+
+html.dark body {
+  background-color: #161412;
+  color: #f3eee6;
+}
+
+html.dark .muse-paper-bg {
+  background-color: #161412;
+  background-image: radial-gradient(#2c2621 0.9px, transparent 0.9px);
+  background-size: 20px 20px;
+}
+
+html.dark .muse-card {
+  background-color: #201d19 !important;
+  border-color: #322c26 !important;
+  color: #f3eee6;
+}
+
+html.dark .muse-card-warm {
+  background-color: #24201b !important;
+  border-color: #38312a !important;
+  color: #f3eee6;
+}
+
+html.dark .bg-\[\#FAF7F2\] {
+  background-color: #161412 !important;
+}
+
+html.dark .bg-white,
+html.dark .bg-white\/90,
+html.dark .bg-white\/80,
+html.dark .bg-\[\#FFFFFF\],
+html.dark .bg-\[\#FFFDF9\],
+html.dark .bg-\[\#FFFCF7\],
+html.dark .bg-gradient-to-br {
+  background-color: #211e1a !important;
+  background-image: none !important;
+}
+
+html.dark .bg-\[\#F6F0E6\]\/90,
+html.dark .bg-\[\#F6F0E6\],
+html.dark .bg-\[\#F5EFE6\],
+html.dark .bg-\[\#FAF6EF\] {
+  background-color: #1c1916 !important;
+}
+
+html.dark .bg-\[\#EDE4D7\] {
+  background-color: #2d2721 !important;
+}
+
+html.dark .hover\:bg-\[\#EDE4D7\]\/60:hover,
+html.dark .hover\:bg-\[\#F5EFE6\]:hover {
+  background-color: #2a2520 !important;
+}
+
+html.dark .text-\[\#24211D\] {
+  color: #f3eee6 !important;
+}
+
+html.dark .text-\[\#5A544D\],
+html.dark .text-\[\#6B655D\] {
+  color: #b8afa3 !important;
+}
+
+html.dark .text-\[\#7D756A\] {
+  color: #9e9589 !important;
+}
+
+html.dark .border-\[\#E7DFD3\],
+html.dark .border-\[\#E2D9CB\] {
+  border-color: #332d26 !important;
+}
+
+html.dark .bg-\[\#24211D\] {
+  background-color: #e07a5f !important;
+  color: #ffffff !important;
+}
+
+html.dark .bg-\[\#24211D\]:hover,
+html.dark .hover\:bg-\[\#38332D\]:hover {
+  background-color: #d1684d !important;
+}
+
+html.dark .bg-\[\#FAD6C4\]\/35 {
+  background-color: rgba(224, 122, 95, 0.16) !important;
+}
+
+html.dark .bg-\[\#FCEBE2\] {
+  background-color: rgba(224, 122, 95, 0.22) !important;
+}
+
+html.dark input,
+html.dark textarea,
+html.dark select {
+  color: #f3eee6;
+}
 
 .no-scrollbar {
   -ms-overflow-style: none;

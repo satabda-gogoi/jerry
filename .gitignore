@@ -1,6 +1,26 @@
+# Dependencies & build outputs
 node_modules/
 dist/
 server/dist/
 electron/dist/
+release/
+
+# Environment & local secrets (NEVER commit API keys)
 .env
 .env.local
+.env.*.local
+.jerry-vault.key
+
+# Local SQLite database, user data & generated outputs
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite*
+
+# Logs & scratch artifacts
+*.log
+error.txt
+/logos/
+/temp/

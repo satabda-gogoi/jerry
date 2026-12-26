@@ -4,7 +4,7 @@
   "author": "Jerry Contributors",
   "private": false,
   "license": "MIT",
-  "description": "Jerry — Open-source desktop AI agent for scheduling, docs/sheets, memory, and MCP app integrations.",
+  "description": "Jerry is an open-source, local-first desktop AI agent for scheduling, document automation, persistent memory, local LLMs, and MCP integrations.",
   "type": "module",
   "main": "electron/dist/main.js",
   "scripts": {

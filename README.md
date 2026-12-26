@@ -1,6 +1,6 @@
 # Jerry
 
-Open-source desktop AI agent (Electron + React + Node.js + SQLite) for background scheduling, Gmail & Google Calendar, Google Docs (`.docx`) & Google Sheets (`.xlsx`), long-term memory, local open-source LLMs (Ollama / LM Studio), and one-click cloud or custom MCP integrations.
+Jerry is an open-source, local-first desktop AI agent built with Electron, React, Node.js, and SQLite. It supports background scheduling, Gmail and Google Calendar automation, Word and spreadsheet document generation, persistent memory, local LLMs through Ollama or LM Studio, and flexible MCP integrations.
 
 ## Download & Install (Windows)
 1. Download **`Jerry-Setup-<version>.exe`** from the GitHub Releases page (or build it locally with `npm run desktop:installer`).
